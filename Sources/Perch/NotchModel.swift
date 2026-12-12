@@ -12,6 +12,8 @@ final class NotchModel: ObservableObject {
     enum Mode: Equatable { case collapsed, peek, open }
     enum Tab: String, CaseIterable { 
         case now = "Now", skills = "Skills"
+        /// Its place, from the left.
+        var index: Int { Tab.allCases.firstIndex(of: self)! }
     }
     var tabs: [Tab] { Tab.allCases }
 
@@ -22,11 +24,7 @@ final class NotchModel: ObservableObject {
     /// Kept after the droplet goes back, so its text does not vanish on the way.
     @Published var alert: Alert?
     @Published var lanes: [RaceLane] = []
-    @Published var tab = Tab.now {
-        willSet { tabDirection = (tabs.firstIndex(of: newValue) ?? 0) >= (tabs.firstIndex(of: tab) ?? 0) ? 1 : -1 }
-    }
-    /// 1 when the last change went to a tab further right, -1 for left.
-    private(set) var tabDirection: CGFloat = 1
+    @Published var tab = Tab.now
     /// Nil until the Skills tab has been opened.
     @Published var skills: [Skill]?
     @Published var skillFilter: Agent?
@@ -34,7 +32,8 @@ final class NotchModel: ObservableObject {
     @Published var isClaudeConnected: Bool?
     /// True once the open panel has stopped moving. Decorative animation waits for it,
     /// so the opening motion gets the whole frame budget.
-    @Published var isSettled = false
+    @Published var isSettled = false { didSet { if isSettled, !hasBeenOpen { hasBeenOpen = true } } }
+    @Published private(set) var hasBeenOpen = false
     /// Highlights a row without the pointer. Used by snapshots; keyboard control can use it later.
     @Published var selectedRow: Int?
     @Published var notch = CGSize(width: 190, height: 32)
@@ -61,6 +60,9 @@ final class NotchModel: ObservableObject {
     static let lipHeight: CGFloat = 22
 
     var isOpen: Bool { mode == .open }
+    /// Other tabs are made ready after the first opening has stopped moving, then kept,
+    /// so every visit slides in complete and no opening pays to build them again.
+    func keeps(_ page: Tab) -> Bool { tab == page || hasBeenOpen }
     var rows: ArraySlice<Session> { sessions.prefix(Self.maxRows) }
     var working: Int { sessions.filter { $0.state == .working }.count }
     var needsYou: Int { sessions.filter { $0.state == .needsYou }.count }

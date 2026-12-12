@@ -26,7 +26,8 @@ enum Motion {
     static let highlightTrail = Animation.spring(response: 0.36, dampingFraction: 0.84)
     static let swap = Animation.spring(response: 0.30, dampingFraction: 1)
     /// Tabs pushing each other sideways.
-    static let push = Animation.spring(response: 0.36, dampingFraction: 1)
+    static let pushDuration = 0.36
+    static let push = Animation.spring(response: pushDuration, dampingFraction: 1)
     static let reduced = Animation.easeOut(duration: 0.15)
 }
 

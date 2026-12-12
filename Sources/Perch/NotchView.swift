@@ -92,29 +92,13 @@ struct NotchView: View {
 
     // MARK: Logos
 
-    /// One view per session for both states, so a logo travels from the notch to its row.
     private var logos: some View {
-        ZStack(alignment: .top) {
-            ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, session in
-                let place = model.logoPlace(index: index, session: session)
-                Logo(agent: session.agent, size: NotchModel.logoSize)
-                    .opacity(place.visible ? 1 : 0)
-                    .scaleEffect(place.size / NotchModel.logoSize)
-                    .offset(x: place.x, y: place.y - NotchModel.logoSize / 2)
-                    .zIndex(Double(-index))
-                    .animation(motion(Motion.logo(index: index, opening: model.isOpen)), value: model.isOpen)
-                    .animation(motion(Motion.swap), value: model.sessions.map(\.id))
-                    .transition(.scale(scale: 0.6).combined(with: .opacity))
-            }
-        }
-        .animation(motion(Motion.swap), value: model.sessions.map(\.id))
-        // Other tabs draw their own.
-        .opacity(model.isOpen && model.tab != .now ? 0 : 1)
-        // Leaves with its tab, which is the leftmost one.
-        .offset(x: model.isOpen && model.tab != .now && !reduceMotion ? -NotchModel.openWidth : 0)
-        .animation(motion(Motion.push), value: model.tab)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        // Over the first page, and moves exactly as it does. Closed, the logos belong to
+        // the notch, whatever tab was open.
+        Strip(index: model.isOpen ? model.tab.index : 0, step: NotchModel.openWidth, isAnimated: model.isOpen && !reduceMotion,
+              size: NotchModel.canvas, isOpen: { false }, pages: [AnyView(Logos(model: model))])
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     // MARK: Closed
@@ -155,7 +139,6 @@ struct NotchView: View {
         .padding(.top, model.notch.height)
         // One entrance for the whole panel; rows do not animate separately.
         .scaleEffect(model.isOpen || reduceMotion ? 1 : 0.96, anchor: .top)
-        .blur(radius: model.isOpen || reduceMotion ? 0 : 4)
         .opacity(model.isOpen ? 1 : 0)
         .animation(motion(Motion.content(showing: model.isOpen)), value: model.isOpen)
         .allowsHitTesting(model.isOpen)
@@ -165,45 +148,28 @@ struct NotchView: View {
     private var agentsPanel: some View {
         VStack(spacing: 0) {
             header.frame(height: NotchModel.headerHeight)
-            ZStack(alignment: .top) {
-            switch model.tab {
-            case .now: now.transition(push)
-            case .skills:
-                SkillsView(skills: model.skills, filter: $model.skillFilter, onSelect: actions.revealSkill, isOpen: model.isOpen)
-                    .transition(push)
-            }
-            }
+            pages
+            .frame(height: 0, alignment: .top)
         }
-        .animation(motion(Motion.push), value: model.tab)
     }
 
-    private var push: TabPush { TabPush(model: model, isStill: reduceMotion) }
-
-    private var now: some View {
-        VStack(spacing: 0) {
-            if model.sessions.isEmpty {
-                Text("Start an agent and it will show up here")
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, NotchModel.margin)
-                    .frame(height: NotchModel.rowHeight, alignment: .top)
-            } else {
-                SessionList(sessions: model.rows, isOpen: model.isOpen, isSettled: model.isSettled,
-                            selectedRow: model.selectedRow, onSelect: actions.select)
-            }
-            if !model.lanes.isEmpty {
-                RaceView(lanes: model.lanes, isOpen: model.isOpen).frame(height: model.raceHeight)
-            }
-            if model.showsPrompt { prompt.frame(height: NotchModel.promptHeight) }
-            footer.frame(height: NotchModel.footerHeight)
-        }
+    private var pages: some View {
+        let top = model.notch.height + NotchModel.headerHeight
+        var pages = [AnyView(NowPage(model: model, actions: actions)), AnyView(SkillsPage(model: model, actions: actions))]
+        return Strip(index: model.tab.index, step: NotchModel.openWidth, isAnimated: model.isOpen && !reduceMotion,
+                     size: CGSize(width: NotchModel.openWidth, height: NotchModel.canvas.height - top),
+                     origin: CGPoint(x: (NotchModel.canvas.width - NotchModel.openWidth) / 2, y: top),
+                     isOpen: { [weak model] in model?.isOpen ?? false }, pages: pages)
     }
 
     private var header: some View {
         HStack {
-            Text(summary).font(.system(size: 13, weight: .semibold))
-                .contentTransition(.numericText())
-                .animation(motion(Motion.swap), value: summary)
+            ZStack(alignment: .leading) {
+                Text(summary).font(.system(size: 13, weight: .semibold))
+                    // The old one goes at once, so the two are never read together.
+                    .id(summary).transition(.asymmetric(insertion: .opacity, removal: .identity))
+            }
+            .animation(motion(Motion.content(showing: true)), value: summary)
             Spacer()
             SlidingPicker(values: model.tabs, selection: $model.tab, height: 24) { tab in
                 Text(tab.rawValue).font(.system(size: 12, weight: .medium))
@@ -220,6 +186,33 @@ struct NotchView: View {
                      model.working > 0 ? "\(model.working) working" : nil].compactMap { $0 }
         if parts.isEmpty { return model.sessions.count == 1 ? "1 agent open" : "\(model.sessions.count) agents open" }
         return parts.joined(separator: ", ")
+    }
+}
+
+// MARK: - Pages
+
+private struct NowPage: View {
+    @ObservedObject var model: NotchModel
+    let actions: NotchActions
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if model.sessions.isEmpty {
+                Text("Start an agent and it will show up here")
+                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, NotchModel.margin)
+                    .frame(height: NotchModel.rowHeight, alignment: .top)
+            } else {
+                SessionList(sessions: model.rows, isOpen: model.isOpen && model.tab == .now, isSettled: model.isSettled,
+                            selectedRow: model.selectedRow, onSelect: actions.select)
+            }
+            if !model.lanes.isEmpty {
+                RaceView(lanes: model.lanes, isOpen: model.isOpen).frame(height: model.raceHeight)
+            }
+            if model.showsPrompt { prompt.frame(height: NotchModel.promptHeight) }
+            footer.frame(height: NotchModel.footerHeight)
+        }
     }
 
     private func pill(_ title: String, action: @escaping () -> Void) -> some View {
@@ -257,6 +250,45 @@ struct NotchView: View {
         }
         .font(.system(size: 11)).foregroundStyle(.white.opacity(0.72))
         .padding(.horizontal, NotchModel.margin)
+    }
+}
+
+private struct SkillsPage: View {
+    @ObservedObject var model: NotchModel
+    let actions: NotchActions
+
+    var body: some View {
+        if model.keeps(.skills) {
+            SkillsView(skills: model.skills, filter: $model.skillFilter, onSelect: actions.revealSkill, isOpen: model.isOpen && model.tab == .skills)
+                .accessibilityHidden(model.tab != .skills)
+        }
+    }
+}
+
+/// One view per session for both states, so a logo travels from the notch to its row.
+private struct Logos: View {
+    @ObservedObject var model: NotchModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func motion(_ animation: Animation) -> Animation { reduceMotion ? Motion.reduced : animation }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, session in
+                let place = model.logoPlace(index: index, session: session)
+                Logo(agent: session.agent, size: NotchModel.logoSize)
+                    .opacity(place.visible ? 1 : 0)
+                    .scaleEffect(place.size / NotchModel.logoSize)
+                    .offset(x: place.x, y: place.y - NotchModel.logoSize / 2)
+                    .zIndex(Double(-index))
+                    .animation(motion(Motion.logo(index: index, opening: model.isOpen)), value: model.isOpen)
+                    .animation(motion(Motion.swap), value: model.sessions.map(\.id))
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+        }
+        .animation(motion(Motion.swap), value: model.sessions.map(\.id))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -403,20 +435,6 @@ private struct Orb: View {
     }
 }
 
-/// The new tab comes from the side it sits on, and the old one leaves by the other.
-/// Asks the model for the side as it moves, because a tab on its way out was drawn
-/// before anyone knew where the person would go next.
-private struct TabPush: Transition {
-    let model: NotchModel
-    let isStill: Bool
-
-    func body(content: Content, phase: TransitionPhase) -> some View {
-        let side: CGFloat = phase == .willAppear ? 1 : phase == .didDisappear ? -1 : 0
-        // As one piece, so rows that load on the way in move with the rest.
-        content.geometryGroup().offset(x: isStill ? 0 : side * model.tabDirection * NotchModel.openWidth).opacity(phase.isIdentity ? 1 : 0)
-    }
-}
-
 /// Rows do not shrink: their text is drawn twice, and only one copy would.
 struct RowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { configuration.label }
@@ -431,19 +449,19 @@ struct PressStyle: ButtonStyle {
 }
 
 private struct SwapEffect: ViewModifier {
-    let y: CGFloat, scale: CGFloat, blur: CGFloat, opacity: Double
+    let y: CGFloat, scale: CGFloat, opacity: Double
     func body(content: Content) -> some View {
-        content.scaleEffect(scale).blur(radius: blur).offset(y: y).opacity(opacity)
+        content.scaleEffect(scale).offset(y: y).opacity(opacity)
     }
 }
 
 private extension AnyTransition {
     static func swap(y: CGFloat, scale: CGFloat) -> AnyTransition {
         .asymmetric(
-            insertion: .modifier(active: SwapEffect(y: y, scale: scale, blur: 3, opacity: 0),
-                                 identity: SwapEffect(y: 0, scale: 1, blur: 0, opacity: 1)),
-            removal: .modifier(active: SwapEffect(y: -y, scale: scale, blur: 3, opacity: 0),
-                               identity: SwapEffect(y: 0, scale: 1, blur: 0, opacity: 1)))
+            insertion: .modifier(active: SwapEffect(y: y, scale: scale, opacity: 0),
+                                 identity: SwapEffect(y: 0, scale: 1, opacity: 1)),
+            removal: .modifier(active: SwapEffect(y: -y, scale: scale, opacity: 0),
+                               identity: SwapEffect(y: 0, scale: 1, opacity: 1)))
     }
     static var swapText: AnyTransition { swap(y: 6, scale: 1) }
     static var swapIcon: AnyTransition { swap(y: 0, scale: 0.6) }

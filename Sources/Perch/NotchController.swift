@@ -140,7 +140,7 @@ final class NotchController: NSObject {
         let sessions = model.sessions
         DispatchQueue.global(qos: .userInitiated).async {
             let skills = SkillLibrary.load(sessions: sessions)
-            DispatchQueue.main.async { [weak self] in self?.model.skills = skills }
+            DispatchQueue.main.async { [weak self] in if self?.model.skills != skills { self?.model.skills = skills } }
         }
     }
 
@@ -212,7 +212,9 @@ final class NotchController: NSObject {
     func open() {
         guard !model.isOpen else { return }
         peekEnd?.cancel()
+        // Closed a moment ago on another tab.
         tabReset?.cancel()
+        if model.tab != .now { model.tab = .now }
         refreshLanes()
         // Sees the mouse over other apps too, so a fast exit is never missed.
         // Together the two monitors hear every move, whichever app macOS sends it to.
@@ -228,7 +230,10 @@ final class NotchController: NSObject {
         sensor.ignoresMouseEvents = true
         model.mode = .open
         updateTimer()
-        let settled = DispatchWorkItem { [weak self] in self?.model.isSettled = true }
+        let settled = DispatchWorkItem { [weak self] in
+            self?.model.isSettled = true
+            if self?.model.skills == nil { self?.loadSkills() }
+        }
         settle = settled
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: settled)
         // A light tap on the trackpad, on the same frame as the motion.

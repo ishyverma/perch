@@ -27,6 +27,7 @@ struct HighlightRows<Rows: View, Bright: View>: View {
     @ViewBuilder let rows: Rows
     @ViewBuilder let bright: (Int) -> Bright
 
+    @Environment(\.pageOrigin) private var pageOrigin
     @State private var row = 0
     @State private var previous = 0
     @State private var isHovering = false
@@ -51,7 +52,7 @@ struct HighlightRows<Rows: View, Bright: View>: View {
             .accessibilityHidden(true)
         }
         .frame(height: CGFloat(count) * rowHeight, alignment: .top)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0; follow(Pointer.shared.location) }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("page")) } action: { frame = $0; follow(Pointer.shared.location) }
         .onReceive(Pointer.shared.$location) { follow($0) }
         .onChange(of: isOpen) { _, open in if !open { isHovering = false } }
         .onChange(of: selectedRow) { _, row in
@@ -81,6 +82,7 @@ struct HighlightRows<Rows: View, Bright: View>: View {
     private func follow(_ location: CGPoint?) {
         // A row chosen without the mouse stays until it is cleared.
         guard selectedRow == nil else { return }
+        let location = location.map { CGPoint(x: $0.x - pageOrigin.x, y: $0.y - pageOrigin.y) }
         guard isOpen, count > 0, let location, frame.contains(location), viewport?.contains(location) ?? true else {
             if isHovering { isHovering = false }
             return

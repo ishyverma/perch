@@ -76,7 +76,7 @@ struct SkillsView: View {
                     .padding(.bottom, 10)
                 }
                 .scrollIndicators(.never)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { viewport = $0 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("page")) } action: { viewport = $0 }
                 // Rows fade out at the bottom edge instead of being cut.
                 .mask { LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) }
                 .id(filter)
