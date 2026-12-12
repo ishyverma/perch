@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import Perch
@@ -10,6 +11,21 @@ private func session(_ pid: pid_t, _ agent: Agent, _ state: SessionState, _ path
     return s
 }
 
+@Suite struct CollisionTests {
+    @Test func sameFileCrashes() {
+        let found = Collision.find(in: [session(1, .claude, .working, "/a/x.ts"), session(2, .codex, .needsYou, "/a/b/../x.ts")], now: now)
+        #expect(found.count == 1)
+        #expect(found.first?.who == "Claude and Codex")
+    }
+    @Test func noFalseAlarms() {
+        let a = session(1, .claude, .working, "/a/x.ts")
+        #expect(Collision.find(in: [a, session(2, .codex, .working, "/b/x.ts")], now: now).isEmpty) // other folder or worktree
+        #expect(Collision.find(in: [a, session(2, .codex, .idle, "/a/x.ts")], now: now).isEmpty) // finished
+        #expect(Collision.find(in: [a, session(2, .codex, .working, "/a/x.ts", ago: 700)], now: now).isEmpty) // long ago
+        #expect(Collision.find(in: [a], now: now).isEmpty)
+    }
+}
+
 @Suite struct RaceTests {
     private func lane(used: Double, elapsed: Double, observedAgo: Double = 0) -> RaceLane {
         let reset = now.addingTimeInterval(18_000 * (1 - elapsed))
@@ -17,12 +33,15 @@ private func session(_ pid: pid_t, _ agent: Agent, _ state: SessionState, _ path
                               observedAt: now.addingTimeInterval(-observedAgo)), now: now)
     }
     @Test func outcomes() {
-        #expect(lane(used: 0.3, elapsed: 0.5).outcome == .tooEarly)
+        #expect(lane(used: 0.3, elapsed: 0.5).outcome == .makesIt)
         #expect(lane(used: 1, elapsed: 0.5).outcome == .empty)
         #expect(lane(used: 0.5, elapsed: 0.05).outcome == .tooEarly)
         // Past its reset, a used-up window is full again with no new report.
         let back = lane(used: 1, elapsed: 1.01, observedAgo: 7_200)
         #expect(back.outcome == .wasReset && back.left == 100 && back.car == 0 && !back.isStale)
+        // 80% used at half time lasts 62.5% of the window: 12.5% of 5 hours from now.
+        guard case .runsDry(let date) = lane(used: 0.8, elapsed: 0.5).outcome else { Issue.record("should run dry"); return }
+        #expect(abs(date.timeIntervalSince(now) - 2250) < 1)
     }
     @Test func staleness() {
         #expect(lane(used: 0.3, elapsed: 0.5, observedAgo: 660).isStale)
@@ -106,6 +125,68 @@ private func session(_ pid: pid_t, _ agent: Agent, _ state: SessionState, _ path
     @Test func refusesBrokenFiles() {
         #expect(throws: (any Error).self) { try SettingsText.setCommand("x", in: "{ // comment\n}") }
         #expect(throws: (any Error).self) { try SettingsText.setCommand("x", in: "{\"statusLine\": null}") }
+    }
+}
+
+@Suite struct RecapTests {
+    private func at(_ minutes: Double) -> Date { now.addingTimeInterval(minutes * 60) }
+    private func lane(_ steps: [(Double, SessionState?)]) -> RecapLane? {
+        var history = ActivityHistory()
+        for (minute, state) in steps { history.note(state.map { [session(1, .claude, $0, nil)] } ?? [], at: at(minute)) }
+        return history.recap(from: at(0), to: at(100))?.lanes.first
+    }
+    @Test func outcomes() {
+        #expect(lane([(-10, .working), (50, .idle)])?.outcome == .finished(at(50)))
+        #expect(lane([(-10, .working), (50, .idle)])?.finish == 0.5)
+        #expect(lane([(10, .working), (60, .needsYou)])?.outcome == .waiting(at(60)))
+        #expect(lane([(10, .working)])?.outcome == .working)
+        #expect(lane([(10, .working), (30, nil)])?.outcome == .closed(at(30)))
+    }
+    @Test func countsOnlyFilesEditedWhileAway() {
+        var history = ActivityHistory()
+        var agent = session(1, .claude, .working, nil)
+        agent.edits.add("/before.ts", at: at(-3))
+        agent.edits.add("/during.ts", at: at(20))
+        history.note([agent], at: at(-5))
+        #expect(history.recap(from: at(0), to: at(100))?.lanes.first?.files == 1)
+    }
+    @Test func quietAgentsAreLeftOut() {
+        #expect(lane([(-10, .idle)]) == nil)
+        #expect(lane([(-10, .running)]) == nil)
+        #expect(lane([(-30, .working), (-5, .idle)]) == nil) // finished before you left
+        #expect(lane([(-30, .working), (-5, nil)]) == nil)
+    }
+}
+
+@Suite struct LicenseTests {
+    private let key = Curve25519.Signing.PrivateKey()
+    private var publicKey: String { key.publicKey.rawRepresentation.base64EncodedString() }
+
+    private func make(device: String = "mac-1", issued: Double = 0, days: Double = 14) throws -> String {
+        let start = now.timeIntervalSince1970 + issued
+        let json = #"{"v":1,"device":"\#(device)","email":"a@b.c","issued":\#(Int(start)),"expires":\#(Int(start + days * 86_400))}"#
+        return "\(Data(json.utf8).base64URL).\(try key.signature(for: Data(json.utf8)).base64URL)"
+    }
+    private func check(_ text: String, device: String = "mac-1", after days: Double = 0) -> License? {
+        License.verify(text, publicKey: publicKey, device: device, now: now.addingTimeInterval(days * 86_400))
+    }
+
+    @Test func acceptsOnlyOurLicenseForThisMacInDate() throws {
+        let license = try make()
+        #expect(check(license) != nil)
+        #expect(check(license, after: 13.9) != nil)
+        #expect(check(license, after: 14.1) == nil)
+        #expect(check(license, device: "mac-2") == nil)
+        #expect(check(try make(issued: 3 * 86_400)) == nil) // the clock was turned back
+        #expect(check("") == nil)
+        #expect(check("a.b.c") == nil)
+    }
+    @Test func rejectsEdits() throws {
+        let signature = try make().split(separator: ".")[1]
+        let forged = try make(days: 30).split(separator: ".")[0]
+        #expect(check("\(forged).\(signature)") == nil)
+        let other = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString()
+        #expect(License.verify(try make(), publicKey: other, device: "mac-1", now: now) == nil)
     }
 }
 
