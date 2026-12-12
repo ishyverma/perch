@@ -1,4 +1,4 @@
-import AppKit
+import AVFoundation
 
 /// Short notes made in code, so nothing is loaded from disk. Each agent has its
 /// own pitch, and people learn to tell who finished without looking.
@@ -11,7 +11,10 @@ enum Sounds {
         get { !UserDefaults.standard.bool(forKey: key) }
         set { UserDefaults.standard.set(!newValue, forKey: key) }
     }
-    private static var playing: NSSound?
+    /// Opening the audio output can take most of a second, so it never happens on the
+    /// main thread, where it would freeze whatever is moving.
+    private static let queue = DispatchQueue(label: "perch.sounds", qos: .userInitiated)
+    nonisolated(unsafe) private static var playing: AVAudioPlayer? // only touched on `queue`
 
     static func play(_ cue: Cue) {
         guard isOn else { return }
@@ -22,8 +25,10 @@ enum Sounds {
         case .warning: [(440, 0), (329.6, 0.14)]
         case .limitBack: [(523.3, 0), (659.3, 0.09), (784, 0.18)]
         }
-        playing = NSSound(data: wave(notes))
-        playing?.play()
+        queue.async {
+            playing = try? AVAudioPlayer(data: wave(notes))
+            playing?.play()
+        }
     }
 
     /// Notes of one scale, so any two agents sound good together.
@@ -33,7 +38,7 @@ enum Sounds {
         return 440 * pow(2, Double(scale[index % scale.count]) / 12)
     }
 
-    static func wave(_ notes: [(hertz: Double, at: Double)]) -> Data {
+    nonisolated static func wave(_ notes: [(hertz: Double, at: Double)]) -> Data {
         let rate = 44_100.0, length = (notes.map(\.at).max() ?? 0) + 0.5
         var samples = [Double](repeating: 0, count: Int(length * rate))
         for note in notes {
