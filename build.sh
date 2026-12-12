@@ -1,0 +1,38 @@
+#!/bin/bash
+# Builds dist/Perch.app. Pass --run to launch it.
+set -euo pipefail
+cd "$(dirname "$0")"
+# The macOS 27 SDK needs a SwiftUI plugin that ships only with full Xcode.
+# With just the Command Line Tools, build against the macOS 26 SDK instead.
+sdk26=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk
+if [[ "$(xcode-select -p)" == */CommandLineTools && -d "$sdk26" ]]; then export SDKROOT="$sdk26"; fi
+swift build -c release
+app=${PERCH_DIST:-dist}/Perch.app
+mkdir -p "$app/Contents/MacOS"
+cp .build/release/Perch "$app/Contents/MacOS/Perch"
+cp .build/release/PerchStatus "$app/Contents/MacOS/perch-status"
+mkdir -p "$app/Contents/Resources"
+cp Resources/AppIcon.icns "$app/Contents/Resources/"
+{ cat THIRD_PARTY.md; printf '\n\n--- Libraries.dev ---\n\n'; cat .build/checkouts/Libraries.dev/LICENSE
+  printf '\n\n--- LobeHub Icons ---\n\n'; cat Resources/LobeHub-LICENSE.txt; } > "$app/Contents/Resources/Licenses.txt"
+# Debug symbols add size and hold paths from the machine that built it.
+strip -x "$app/Contents/MacOS/Perch" "$app/Contents/MacOS/perch-status"
+cat > "$app/Contents/Info.plist" <<'P'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Perch</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleIdentifier</key><string>dev.perch.free</string>
+<key>CFBundleName</key><string>Perch</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+</dict></plist>
+P
+codesign --force --sign - "$app/Contents/MacOS/perch-status"
+codesign --force --sign - "$app"
+echo "Built $PWD/$app"
+if [[ "${1:-}" == "--run" ]]; then open "$app"; fi
