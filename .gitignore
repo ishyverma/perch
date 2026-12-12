@@ -1,3 +1,4 @@
 .build/
 dist/
 .DS_Store
+Sources/Perch/BuildConfig.swift

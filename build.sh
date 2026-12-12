@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 # With just the Command Line Tools, build against the macOS 26 SDK instead.
 sdk26=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk
 if [[ "$(xcode-select -p)" == */CommandLineTools && -d "$sdk26" ]]; then export SDKROOT="$sdk26"; fi
+scripts/config.sh
 swift build -c release
 app=${PERCH_DIST:-dist}/Perch.app
 mkdir -p "$app/Contents/MacOS"
@@ -23,13 +24,15 @@ cat > "$app/Contents/Info.plist" <<'P'
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>Perch</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundleIdentifier</key><string>dev.perch.free</string>
+<key>CFBundleIdentifier</key><string>dev.perch.prototype</string>
 <key>CFBundleName</key><string>Perch</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.2.0</string>
 <key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Perch sign-in</string><key>CFBundleURLSchemes</key><array><string>perch</string></array></dict></array>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 P
 codesign --force --sign - "$app/Contents/MacOS/perch-status"

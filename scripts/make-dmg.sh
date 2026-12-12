@@ -2,6 +2,8 @@
 # Builds dist/Perch-<version>.dmg. Not notarized: that needs an Apple Developer account.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Never share a build that points at this Mac.
+export PERCH_SITE_URL="${PERCH_SITE_URL:-live}"
 dist=${PERCH_DIST:-dist}
 ./build.sh
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$dist"/Perch.app/Contents/Info.plist)

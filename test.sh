@@ -11,4 +11,5 @@ if [[ "$(xcode-select -p)" == "$tools" ]]; then
          -Xswiftc -F -Xswiftc "$frameworks" -Xlinker -F -Xlinker "$frameworks"
          -Xlinker -rpath -Xlinker "$frameworks" -Xlinker -rpath -Xlinker "$tools/Library/Developer/usr/lib")
 fi
+scripts/config.sh
 swift test ${flags[@]+"${flags[@]}"}
