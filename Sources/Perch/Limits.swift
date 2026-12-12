@@ -59,6 +59,7 @@ struct RaceLane: Identifiable, Equatable {
     enum Outcome: Equatable {
         /// Out until the reset, full again, or simply counting down.
         case empty, wasReset, tooEarly
+        case makesIt, runsDry(Date)
     }
 
     let limit: Limit
@@ -84,18 +85,36 @@ struct RaceLane: Identifiable, Equatable {
         } else if limit.used >= 1 {
             (outcome, reach) = (.empty, car)
         } else {
-            (outcome, reach) = (.tooEarly, 1)
+            // The pace was true when observed, so measure it from then.
+            let elapsed = place(limit.observedAt)
+            if elapsed < 0.1 || limit.used <= 0 {
+                (outcome, reach) = (limit.used <= 0 ? .makesIt : .tooEarly, 1)
+            } else if elapsed / limit.used >= 1 {
+                (outcome, reach) = (.makesIt, 1)
+            } else {
+                let dry = limit.resetsAt.addingTimeInterval(-limit.window * (1 - elapsed / limit.used))
+                // Past its forecast but not reported empty: it must have slowed down.
+                (outcome, reach) = dry > now ? (.runsDry(dry), elapsed / limit.used) : (.tooEarly, 1)
+            }
+        }
+    }
+
+    private var urgency: Double {
+        switch outcome {
+        case .empty: 0
+        case .runsDry: 1 + reach
+        case .makesIt, .tooEarly: 3 - limit.used
+        case .wasReset: 4
         }
     }
 
     /// An account nobody has used for a week is not shown.
     private static func isCurrent(_ limit: Limit, now: Date) -> Bool { now.timeIntervalSince(limit.observedAt) < 8 * 86_400 }
 
-    /// One account, shortest window first.
+    /// Most at risk first.
     static func race(_ limits: [Limit], now: Date = Date()) -> [RaceLane] {
-        let own = limits.sorted { $0.id < $1.id }
-        return own.filter { $0.agent == own.first?.agent && $0.account == own.first?.account && isCurrent($0, now: now) }
-            .sorted { $0.window < $1.window }
+        return limits.filter { isCurrent($0, now: now) }
             .map { RaceLane($0, now: now) }
+            .sorted { ($0.urgency, $0.id) < ($1.urgency, $1.id) }
     }
 }

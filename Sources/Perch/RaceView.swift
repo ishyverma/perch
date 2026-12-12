@@ -53,6 +53,9 @@ private struct LaneView: View {
             ZStack(alignment: .topLeading) {
                 Capsule().fill(.white.opacity(0.2)).frame(width: end, height: 4).offset(y: middle - 2)
                 Capsule().fill(color).frame(width: max(0, reach - x), height: 4).offset(x: x, y: middle - 2)
+                if case .runsDry = lane.outcome {
+                    Capsule().fill(color).frame(width: 2, height: 12).offset(x: reach - 1, y: middle - 6)
+                }
                 Image(systemName: "flag.checkered").font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(isTrouble ? 0.4 : 0.9))
                     .frame(width: 16, height: 16).offset(x: end + 4, y: middle - 8)
@@ -67,12 +70,16 @@ private struct LaneView: View {
         switch lane.outcome {
         case .empty: true
         case .tooEarly, .wasReset: false
+        case .runsDry: true
+        case .makesIt: false
         }
     }
 
     private var color: Color {
         switch lane.outcome {
         case .empty: .red
+        case .runsDry: .orange
+        case .makesIt: lane.limit.agent.tint
         case .tooEarly: .white.opacity(0.45)
         case .wasReset: lane.limit.agent.tint
         }
@@ -83,6 +90,8 @@ enum RaceText {
     static func summary(_ lane: RaceLane, now: Date = Date()) -> String {
         switch lane.outcome {
         case .tooEarly: "\(lane.left)% left, resets \(moment(lane.limit.resetsAt, now: now))"
+        case .makesIt: "\(lane.left)% left, resets \(moment(lane.limit.resetsAt, now: now))"
+        case .runsDry(let date): "\(lane.left)% left, dry \(moment(date, now: now)) at this pace"
         case .empty: "Out until \(moment(lane.limit.resetsAt, now: now))"
         case .wasReset: "100% left, reset \(moment(lane.limit.resetsAt, now: now))"
         }
