@@ -22,7 +22,11 @@ final class NotchModel: ObservableObject {
     /// Kept after the droplet goes back, so its text does not vanish on the way.
     @Published var alert: Alert?
     @Published var lanes: [RaceLane] = []
-    @Published var tab = Tab.now
+    @Published var tab = Tab.now {
+        willSet { tabDirection = (tabs.firstIndex(of: newValue) ?? 0) >= (tabs.firstIndex(of: tab) ?? 0) ? 1 : -1 }
+    }
+    /// 1 when the last change went to a tab further right, -1 for left.
+    private(set) var tabDirection: CGFloat = 1
     /// Nil until the Skills tab has been opened.
     @Published var skills: [Skill]?
     @Published var skillFilter: Agent?

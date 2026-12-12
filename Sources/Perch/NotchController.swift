@@ -38,6 +38,7 @@ final class NotchController: NSObject {
     private var peekEnd: DispatchWorkItem?
     private var mouseMonitors: [Any] = []
     private var settle: DispatchWorkItem?
+    private var tabReset: DispatchWorkItem?
     private var limits: [Limit] = []
     private var minute: Timer?
     private var nextReset: Timer?
@@ -211,6 +212,7 @@ final class NotchController: NSObject {
     func open() {
         guard !model.isOpen else { return }
         peekEnd?.cancel()
+        tabReset?.cancel()
         refreshLanes()
         // Sees the mouse over other apps too, so a fast exit is never missed.
         // Together the two monitors hear every move, whichever app macOS sends it to.
@@ -243,7 +245,11 @@ final class NotchController: NSObject {
         settle?.cancel()
         model.isSettled = false
         model.isHinting = false
-        model.tab = .now
+        // Back to the first tab once nobody can see it slide.
+        let reset = DispatchWorkItem { [weak self] in self?.model.tab = .now }
+        tabReset?.cancel()
+        tabReset = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: reset)
         model.mode = .collapsed
         updateTimer()
         layoutSensor()

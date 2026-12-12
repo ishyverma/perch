@@ -110,7 +110,9 @@ struct NotchView: View {
         .animation(motion(Motion.swap), value: model.sessions.map(\.id))
         // Other tabs draw their own.
         .opacity(model.isOpen && model.tab != .now ? 0 : 1)
-        .animation(motion(Motion.content(showing: model.tab == .now)), value: model.tab)
+        // Leaves with its tab, which is the leftmost one.
+        .offset(x: model.isOpen && model.tab != .now && !reduceMotion ? -NotchModel.openWidth : 0)
+        .animation(motion(Motion.push), value: model.tab)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -163,15 +165,19 @@ struct NotchView: View {
     private var agentsPanel: some View {
         VStack(spacing: 0) {
             header.frame(height: NotchModel.headerHeight)
+            ZStack(alignment: .top) {
             switch model.tab {
-            case .now: now.transition(.opacity)
+            case .now: now.transition(push)
             case .skills:
                 SkillsView(skills: model.skills, filter: $model.skillFilter, onSelect: actions.revealSkill, isOpen: model.isOpen)
-                    .transition(.opacity)
+                    .transition(push)
+            }
             }
         }
-        .animation(motion(Motion.content(showing: true)), value: model.tab)
+        .animation(motion(Motion.push), value: model.tab)
     }
+
+    private var push: TabPush { TabPush(model: model, isStill: reduceMotion) }
 
     private var now: some View {
         VStack(spacing: 0) {
@@ -394,6 +400,20 @@ private struct Orb: View {
         case .running: .solving
         case .writing: .composing
         }
+    }
+}
+
+/// The new tab comes from the side it sits on, and the old one leaves by the other.
+/// Asks the model for the side as it moves, because a tab on its way out was drawn
+/// before anyone knew where the person would go next.
+private struct TabPush: Transition {
+    let model: NotchModel
+    let isStill: Bool
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let side: CGFloat = phase == .willAppear ? 1 : phase == .didDisappear ? -1 : 0
+        // As one piece, so rows that load on the way in move with the rest.
+        content.geometryGroup().offset(x: isStill ? 0 : side * model.tabDirection * NotchModel.openWidth).opacity(phase.isIdentity ? 1 : 0)
     }
 }
 
