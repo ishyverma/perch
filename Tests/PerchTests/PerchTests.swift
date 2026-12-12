@@ -160,6 +160,32 @@ private func session(_ pid: pid_t, _ agent: Agent, _ state: SessionState, _ path
         #expect(source.sessions(now: Date().addingTimeInterval(400)).first?.state == .idle)
         #expect(source.sessions(now: Date().addingTimeInterval(1_900)).isEmpty)
     }
+    @Test func antigravityCommandBorrowsItsStateFromItsChats() {
+        func chat(_ state: SessionState) -> Session { Session(pid: 0, agent: .antigravity, sessionId: "c", project: "Antigravity", state: state, startedAt: now) }
+        let one = session(5, .antigravity, .running, nil), two = session(6, .antigravity, .running, nil)
+        #expect(AppAgentSource.fill([one], from: [chat(.working)]).map(\.state) == [.working])
+        #expect(AppAgentSource.fill([one], from: []).map(\.state) == [.running])
+        #expect(AppAgentSource.fill([one, two], from: [chat(.working)]).map(\.state) == [.running, .running]) // cannot tell which
+    }
+    @Test func antigravityWorksWhileItsChatKeepsChanging() throws {
+        let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = home.appendingPathComponent(".gemini/antigravity-cli")
+        func write(_ path: String, ago: Double) throws {
+            let file = folder.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-ago)], ofItemAtPath: file.path)
+        }
+        let source = AppAgentSource(home: home) { _ in }
+        try write("conversations/abc.pb", ago: 6)
+        source.findRecentLogs()
+        #expect(source.sessions().isEmpty) // touched once, such as when it is opened
+        try write("brain/abc/task.md", ago: 1)
+        source.findRecentLogs()
+        #expect(source.sessions().map(\.state) == [.working]) // two files, one chat
+        #expect(source.sessions(now: Date().addingTimeInterval(60)).map(\.state) == [.idle])
+    }
     @MainActor @Test func soundsAreValidFiles() {
         let data = Sounds.wave([(440, 0), (660, 0.1)])
         #expect(data.prefix(4) == Data("RIFF".utf8) && data.count == 44 + Int(0.6 * 44_100) * 2)

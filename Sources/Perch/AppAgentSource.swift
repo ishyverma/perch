@@ -2,15 +2,27 @@ import AppKit
 import CoreServices
 
 /// Finds agents that run inside an app or editor instead of a terminal: the
-/// Cursor app, and Codex wherever it runs. They write logs as they work, so a
-/// log that is growing means an agent that is working. Read-only.
+/// Cursor and Antigravity apps, and Codex wherever it runs. They write logs as they
+/// work, so a log that is growing means an agent that is working. Read-only.
 final class AppAgentSource: @unchecked Sendable {
-    private struct Log { var changedAt: Date; var codex: CodexLog?; let startedAt: Date }
+    private struct Log {
+        var changedAt: Date
+        var codex: CodexLog?
+        let startedAt: Date
+        /// When the current run of changes began.
+        var burst: Date
+        var agent = Agent.codex
+    }
 
     /// Logs quiet for longer than this are past work, not a session.
     private static let recent: TimeInterval = 30 * 60
     private static let workingGap: TimeInterval = 12
     private static let cursor = "com.todesktop.230313mzl4w4u92"
+    /// Apps shown as open while no agent in them is at work.
+    private static let apps: [(id: String, agent: Agent, name: String)] = [
+        (cursor, .cursor, "Cursor"), ("com.google.antigravity", .antigravity, "Antigravity"),
+        ("com.google.antigravity-ide", .antigravity, "Antigravity IDE"), ("ai.opencode.desktop", .opencode, "OpenCode"),
+    ]
 
     private let queue = DispatchQueue(label: "perch.apps", qos: .utility)
     private let home: URL
@@ -23,6 +35,17 @@ final class AppAgentSource: @unchecked Sendable {
 
     private var cursorRoot: URL { home.appendingPathComponent(".cursor/projects") }
     private var codexRoot: URL { home.appendingPathComponent(".codex/sessions") }
+    /// Antigravity has a folder each for its app, its editor and its command. Chats are
+    /// encrypted, and never opened: only the time they changed is used.
+    private var antigravityRoots: [URL] {
+        let root = home.appendingPathComponent(".gemini")
+        return ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).filter { $0.hasPrefix("antigravity") }.sorted()
+            .flatMap { name in ["conversations", "brain"].map { root.appendingPathComponent(name).appendingPathComponent($0) } }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+    private var roots: [URL] { [cursorRoot, codexRoot].filter { FileManager.default.fileExists(atPath: $0.path) } + antigravityRoots }
+    private var watched: [URL] = []
+    private var isStarted = false
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser, onChange: @escaping ([Session]) -> Void) {
         self.home = home
@@ -36,7 +59,7 @@ final class AppAgentSource: @unchecked Sendable {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.refreshApps() }
         }
         refreshApps()
-        queue.async { self.findRecentLogs(); self.watch(); self.publish() }
+        queue.async { self.isStarted = true; self.findRecentLogs(); self.watch(); self.publish() }
     }
 
     private static func runningApps() -> [(String, pid_t)] {
@@ -54,6 +77,8 @@ final class AppAgentSource: @unchecked Sendable {
         let running = Self.runningApps()
         queue.async {
             self.apps = Dictionary(running, uniquingKeysWith: { first, _ in first })
+            // An agent used for the first time has just made its folder.
+            if self.isStarted, self.roots != self.watched { self.watch() }
             self.publish()
         }
     }
@@ -61,26 +86,51 @@ final class AppAgentSource: @unchecked Sendable {
     // MARK: Reading
 
     func findRecentLogs() {
-        for root in [cursorRoot, codexRoot] {
+        for root in roots {
             let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey])
             while let file = files?.nextObject() as? URL { note(file) }
         }
     }
 
     private func note(_ file: URL) {
-        guard file.pathExtension == "jsonl", let kind = agent(of: file),
+        guard let kind = agent(of: file),
               let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey]),
               let changed = values.contentModificationDate, Date().timeIntervalSince(changed) < Self.recent else { return }
-        var log = logs[file] ?? Log(changedAt: changed, codex: kind == .codex ? CodexLog(url: file) : nil, startedAt: values.creationDate ?? changed)
-        log.changedAt = changed
+        let chat = kind == .antigravity ? antigravityChat(file) : file
+        var log = logs[chat] ?? Log(changedAt: changed, codex: kind == .codex ? CodexLog(url: file) : nil, startedAt: values.creationDate ?? changed, burst: changed, agent: kind)
+        if changed.timeIntervalSince(log.changedAt) > Self.workingGap { log.burst = changed }
+        log.changedAt = max(changed, log.changedAt)
         log.codex?.update(folder: nil)
-        logs[file] = log
+        logs[chat] = log
     }
 
     private func agent(of file: URL) -> Agent? {
         // By name, not by full path: the same folder can be reported through a link.
+        if file.path.contains("/.gemini/antigravity") {
+            return file.path.contains("/conversations/") || file.path.contains("/brain/") ? .antigravity : nil
+        }
+        guard file.pathExtension == "jsonl" else { return nil }
         if file.path.contains("/.cursor/projects/") { return file.path.contains("/agent-transcripts/") ? .cursor : nil }
         return file.path.contains("/.codex/sessions/") ? .codex : nil
+    }
+
+    /// One chat writes several files: "antigravity/conversations/<id>.pb" and "antigravity/brain/<id>/...".
+    private func antigravityChat(_ file: URL) -> URL {
+        let parts = file.pathComponents
+        guard let at = parts.lastIndex(where: { $0 == "conversations" || $0 == "brain" }), at + 1 < parts.count else { return file }
+        return URL(fileURLWithPath: parts[..<at].joined(separator: "/")).appendingPathComponent(String(parts[at + 1].prefix { $0 != "." }))
+    }
+
+    /// Set by the process list: the command has a row already, which only lacks what it is doing.
+    static func fill(_ terminals: [Session], from apps: [Session]) -> [Session] {
+        let chats = apps.filter { $0.agent == .antigravity && $0.pid == 0 }
+        // With two open there is no telling which chat belongs to which.
+        guard let chat = chats.max(by: { $0.startedAt < $1.startedAt }), terminals.filter({ $0.agent == .antigravity }).count == 1 else { return terminals }
+        return terminals.map { session in
+            var session = session
+            if session.agent == .antigravity { session.state = chats.contains { $0.state == .working } ? .working : chat.state }
+            return session
+        }
     }
 
     func sessions(now: Date = Date()) -> [Session] {
@@ -98,13 +148,23 @@ final class AppAgentSource: @unchecked Sendable {
                 session.edits = codex.edits
                 return session
             }
+            if log.agent == .antigravity {
+                let isCommand = file.path.contains("/antigravity-cli/")
+                let app = Self.apps.first { $0.agent == .antigravity && apps[$0.id] != nil }
+                // Opening an old chat touches it once. Work keeps touching it.
+                let isWorking = isGrowing && log.changedAt.timeIntervalSince(log.burst) >= 3
+                guard isCommand || app != nil, isWorking || log.changedAt.timeIntervalSince(log.burst) >= 3 else { return nil }
+                return Session(pid: isCommand ? 0 : app.flatMap { apps[$0.id] } ?? 0, agent: .antigravity, sessionId: file.lastPathComponent,
+                               project: app?.name ?? "Antigravity", state: isWorking ? .working : .idle, startedAt: log.startedAt)
+            }
             guard let pid = apps[Self.cursor] else { return nil }
             return Session(pid: pid, agent: .cursor, sessionId: file.lastPathComponent, project: cursorProject(file),
                            state: isGrowing ? .working : .idle, startedAt: log.startedAt)
         }
         // Open, but with no chat going on.
-        if let pid = apps[Self.cursor], !found.contains(where: { $0.agent == .cursor }) {
-            found.append(Session(pid: pid, agent: .cursor, sessionId: "app", project: "Cursor", state: .open, startedAt: .distantPast))
+        for app in Self.apps {
+            guard let pid = apps[app.id], !found.contains(where: { $0.pid == pid }) else { continue }
+            found.append(Session(pid: pid, agent: app.agent, sessionId: "app", project: app.name, state: .open, startedAt: .distantPast))
         }
         return found.sorted(by: Session.inDisplayOrder)
     }
@@ -130,15 +190,22 @@ final class AppAgentSource: @unchecked Sendable {
     // MARK: Watching
 
     private func watch() {
-        let roots = [cursorRoot, codexRoot].filter { FileManager.default.fileExists(atPath: $0.path) }.map(\.path)
+        if let stream {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            self.stream = nil
+        }
+        watched = roots
+        let roots = watched.map(\.path)
         guard !roots.isEmpty else { return }
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
         let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
             guard let info, let paths = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] else { return }
             let source = Unmanaged<AppAgentSource>.fromOpaque(info).takeUnretainedValue()
-            let logs = paths.filter { $0.hasSuffix(".jsonl") }
+            let logs = paths.map { URL(fileURLWithPath: $0) }.filter { source.agent(of: $0) != nil }
             guard !logs.isEmpty else { return }
-            logs.forEach { source.note(URL(fileURLWithPath: $0)) }
+            logs.forEach(source.note)
             source.publish()
         }
         guard let stream = FSEventStreamCreate(

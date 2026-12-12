@@ -108,8 +108,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Codex in a terminal is found both ways. Its terminal knows more, such as where to jump.
         let others = appSessions.filter { app in
             !terminalSessions.contains { $0.agent == app.agent && $0.folder == app.folder && app.folder != nil }
+                // The Antigravity command, which only its terminal can place.
+                && !(app.agent == .antigravity && app.pid == 0)
         }
-        controller.update((claudeSessions + terminalSessions + others).sorted(by: Session.inDisplayOrder))
+        controller.update((claudeSessions + AppAgentSource.fill(terminalSessions, from: appSessions) + others).sorted(by: Session.inDisplayOrder))
     }
 }
 
