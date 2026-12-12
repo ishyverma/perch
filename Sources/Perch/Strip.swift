@@ -84,6 +84,7 @@ final class StripView: NSView {
         slide.fromValue = distance
         slide.toValue = 0
         slide.duration = slide.settlingDuration
+        slide.speed = Float(Motion.speed)
         slide.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         layer.add(slide, forKey: nil)
     }

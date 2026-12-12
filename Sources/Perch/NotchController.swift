@@ -42,6 +42,14 @@ final class NotchController: NSObject {
     private var limits: [Limit] = []
     private var minute: Timer?
     private var nextReset: Timer?
+    private var announced: Set<String> = []
+    private var dismissed: [String: Date] = [:]
+    private let account: Account
+    private var history = ActivityHistory()
+    private var away: AwayWatcher?
+    /// Set while a replay opened by itself, so the returning pointer does not close it.
+    private var holdsOpen = false
+    private var recapEnd: DispatchWorkItem?
     private var isShowingMenu = false
     /// Off in the demo, which brings its own.
     var loadsSkills = true
@@ -52,15 +60,23 @@ final class NotchController: NSObject {
     }
 
     private var tabWatcher: AnyCancellable?
+    private let sync: Sync
 
-    override init() {
+    init(account: Account, defaults: UserDefaults = .standard) {
+        self.account = account
+        sync = Sync(account: account, defaults: defaults)
         super.init()
+        startSync()
+        model.account = account.status
         setUp()
+        account.onChange = { [weak self] in self?.accountChanged() }
+        away = AwayWatcher { [weak self] left, back in self?.userReturned(left: left, back: back) }
     }
 
     private func setUp() {
         tabWatcher = model.$tab.removeDuplicates().sink { [weak self] tab in
             if tab == .skills { self?.loadSkills() }
+            self?.sync.isWatched = tab == .macs
         }
         let host = ClickHostingView(rootView: NotchView(model: model, actions: makeActions()))
         host.sizingOptions = []
@@ -109,20 +125,68 @@ final class NotchController: NSObject {
             NSWorkspace.shared.activateFileViewerSelecting([skill.file])
             self?.close()
         }
+        actions.dismissCrash = { [weak self] in self?.dismissCrash() }
+        actions.showRecap = { [weak self] in self?.replayToday() }
+        actions.endRecap = { [weak self] in
+            self?.model.tab = .now
+            self?.model.showsRecap = false
+        }
+        actions.togglePrivate = { [weak self] session in
+            guard let self else { return }
+            sync.togglePrivate(session)
+            model.privateAgents = sync.privateAgents
+        }
+        actions.signIn = { [weak self] in self?.signIn() }
+        actions.toggleSharing = { [weak self] in
+            guard let self else { return }
+            sync.isSharing.toggle()
+            model.isSharing = sync.isSharing
+        }
+        actions.toggleTitles = { [weak self] in
+            guard let self else { return }
+            sync.sharesTitles.toggle()
+            model.sharesTitles = sync.sharesTitles
+        }
+        actions.openTeam = { [weak self] in
+            self?.close()
+            self?.account.openTeam()
+        }
+        actions.endFlow = { [weak self] in
+            self?.account.cancelSignIn()
+            self?.model.flow = nil
+        }
+        actions.shareFromWelcome = { [weak self] in
+            guard let self else { return }
+            sync.isSharing = true
+            model.isSharing = true
+            model.tab = .macs
+            model.flow = nil
+        }
         return actions
     }
 
     func update(_ sessions: [Session]) {
         let previous = Dictionary(model.sessions.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
         model.sessions = sessions
+        history.note(sessions)
+        model.canReplay = !history.all.isEmpty
+        let crashed = updateCollision()
         let news = sessions.first {
             ($0.state == .needsYou || $0.state == .idle) && previous[$0.id] == .working
         }
         if !model.isOpen {
-            if let news { peek(.session(news), for: 4) }
+            if crashed, let collision = model.collision {
+                peek(.crash(collision), for: 6)
+            } else if let news, !isShowingCrash {
+                peek(.session(news), for: 4)
+            }
         }
         // Sounds play whether or not the panel is open.
-        if let news { Sounds.play(news.state == .needsYou ? .needsYou(news.agent) : .finished(news.agent)) }
+        if crashed {
+            Sounds.play(.warning)
+        } else if let news {
+            Sounds.play(news.state == .needsYou ? .needsYou(news.agent) : .finished(news.agent))
+        }
         if model.mode == .peek, case .session(let shown) = model.alert,
            let current = sessions.first(where: { $0.id == shown.id }) { model.alert = .session(current) }
         layoutSensor()
@@ -132,6 +196,61 @@ final class NotchController: NSObject {
         self.limits = limits
         refreshLanes()
         waitForResets()
+    }
+
+    private func userReturned(left: Date, back: Date) {
+        guard let recap = history.recap(from: left, to: back, others: otherMacs) else { return }
+        play(recap)
+    }
+
+    /// Opens by itself, plays, and closes unless the pointer is on it.
+    func play(_ recap: Recap) {
+        close()
+        model.recap = recap
+        model.showsRecap = true
+        holdsOpen = true
+        open()
+        let end = DispatchWorkItem { [weak self] in
+            guard let self, model.isOpen, holdsOpen else { return }
+            holdsOpen = false
+            if !isMouseInside() { close() }
+        }
+        recapEnd = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + RecapView.duration + 6, execute: end)
+    }
+
+    private var otherMacs: [ActivityHistory.Record] { model.macs.filter { !$0.isThis }.flatMap(\.records) }
+
+    /// Everything since midnight, on every Mac shown. The panel is already open, so only its content changes.
+    private func replayToday() {
+        let now = Date(), midnight = Calendar.current.startOfDay(for: now), records = history.all + otherMacs
+        // Starts at the first activity, so the timeline is not mostly empty.
+        let first = records.flatMap(\.changes).filter { $0.at >= midnight && $0.state == .working }.map(\.at).min() ?? midnight
+        guard var recap = history.recap(from: min(first, now.addingTimeInterval(-60)), to: now, others: otherMacs) else { return }
+        recap.title = "Today"
+        model.recap = recap
+        model.isSettled = false
+        model.showsRecap = true
+        let settled = DispatchWorkItem { [weak self] in self?.model.isSettled = true }
+        settle = settled
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: settled)
+        present() // The replay can be shorter than the panel was, which would leave the pointer outside.
+    }
+
+    private func startSync() {
+        model.isSharing = sync.isSharing
+        model.sharesTitles = sync.sharesTitles
+        model.privateAgents = sync.privateAgents
+        sync.records = { [weak self] in self?.history.all ?? [] }
+        sync.onChange = { [weak self] status, team, macs, waiting in
+            guard let self else { return }
+            if model.syncStatus != status { model.syncStatus = status }
+            if model.team != team { model.team = team }
+            // One failed request should not empty the list.
+            if status != .offline, model.macs != macs { model.macs = macs }
+            if status != .offline, model.waiting != waiting { model.waiting = waiting }
+        }
+        sync.start()
     }
 
     /// Fresh each time the tab opens, since skills change while agents work.
@@ -154,6 +273,16 @@ final class NotchController: NSObject {
         add("Sounds", #selector(toggleSounds), isOn: Sounds.isOn)
         add("Open at Login", #selector(toggleLogin), isOn: LoginItem.isOn)
         if let connected = model.isClaudeConnected { add("Show Claude Limits", #selector(toggleClaude), isOn: connected) }
+        switch account.status {
+        case .noSite: break
+        case .signedOut:
+            menu.addItem(.separator())
+            add("Sign In", #selector(signIn))
+        case .signedIn(let email):
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Signed in as \(email)", action: nil, keyEquivalent: "")
+            add("Sign Out", #selector(signOut))
+        }
         menu.addItem(.separator())
         add("Quit Perch", #selector(quit))
         isShowingMenu = true
@@ -168,8 +297,74 @@ final class NotchController: NSObject {
     }
     @objc private func toggleLogin() { close(); LoginItem.toggle() }
     @objc private func toggleClaude() { close(); onToggleClaude() }
+    /// The panel keeps its place, so the next step is visible when the person looks back.
+    @objc private func signIn() {
+        model.flow = .browser
+        present() // The step is shorter than the panel, so the pointer may now be outside.
+        account.signIn()
+    }
+
+    /// The browser is done. Open the notch by itself with the next step in it.
+    func arrived(_ url: URL) async {
+        switch await account.handle(url) {
+        case .failed(let reason): model.flow = .failed(reason)
+        case .refresh: break
+        case .signedIn:
+            await sync.sync(asking: true) // learns which team this is
+            guard case .signedIn(let email) = account.status else { return }
+            model.flow = sync.isSharing ? nil : .welcome(email: email, team: model.team)
+            if sync.isSharing { model.tab = .macs }
+            Sounds.play(.limitBack)
+        }
+        present()
+    }
+
+    /// Opens without the pointer, and closes after a while if nobody comes.
+    private func present() {
+        holdsOpen = true
+        open()
+        recapEnd?.cancel()
+        let end = DispatchWorkItem { [weak self] in
+            guard let self, model.isOpen, holdsOpen, !isMouseInside() else { return }
+            close()
+        }
+        recapEnd = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + 14, execute: end)
+    }
+    @objc private func signOut() { close(); account.signOut() }
+
+    private func accountChanged() {
+        model.account = account.status
+        if account.status == .signedOut { (model.macs, model.waiting, model.team, model.syncStatus) = ([], [], nil, .off) }
+        sync.now()
+        refreshLanes()
+        _ = updateCollision()
+        layoutSensor()
+    }
 
     @objc private func quit() { NSApp.terminate(nil) }
+
+    private var isShowingCrash: Bool {
+        if model.mode == .peek, case .crash = model.alert { true } else { false }
+    }
+
+    /// True when there is a crash the user has not been told about.
+    private func updateCollision() -> Bool {
+        let now = Date()
+        dismissed = dismissed.filter { now.timeIntervalSince($0.value) < 30 * 60 }
+        let current = Collision.find(in: model.sessions, now: now)
+        model.collision = current.first { dismissed[$0.id] == nil }
+        announced.formIntersection(current.map(\.id))
+        updateTimer()
+        guard let collision = model.collision else { return false }
+        return announced.insert(collision.id).inserted
+    }
+
+    /// Hides this pair and file for 30 minutes.
+    private func dismissCrash() {
+        if let collision = model.collision { dismissed[collision.id] = Date() }
+        _ = updateCollision()
+    }
 
     private func refreshLanes() { model.lanes = Array(RaceLane.race(limits).prefix(NotchModel.maxLanes)) }
 
@@ -195,7 +390,7 @@ final class NotchController: NSObject {
 
     /// Ticks only while something on screen depends on the time.
     private func updateTimer() {
-        let isNeeded = model.isOpen
+        let isNeeded = model.isOpen || model.collision != nil
         if !isNeeded {
             minute?.invalidate()
             minute = nil
@@ -204,6 +399,7 @@ final class NotchController: NSObject {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.refreshLanes()
+                    _ = self.updateCollision()
                 }
             }
         }
@@ -215,6 +411,7 @@ final class NotchController: NSObject {
         // Closed a moment ago on another tab.
         tabReset?.cancel()
         if model.tab != .now { model.tab = .now }
+        sync.isWatched = model.tab == .macs
         refreshLanes()
         // Sees the mouse over other apps too, so a fast exit is never missed.
         // Together the two monitors hear every move, whichever app macOS sends it to.
@@ -250,11 +447,20 @@ final class NotchController: NSObject {
         settle?.cancel()
         model.isSettled = false
         model.isHinting = false
+        holdsOpen = false
+        recapEnd?.cancel()
+        model.showsRecap = false
         // Back to the first tab once nobody can see it slide.
-        let reset = DispatchWorkItem { [weak self] in self?.model.tab = .now }
+        let reset = DispatchWorkItem { [weak self] in
+            self?.model.tab = .now
+            self?.model.resetHeights()
+        }
         tabReset?.cancel()
         tabReset = reset
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: reset)
+        sync.isWatched = false
+        // A finished message has been seen. Waiting for the browser has not ended yet.
+        if model.flow != .browser { model.flow = nil }
         model.mode = .collapsed
         updateTimer()
         layoutSensor()
@@ -313,9 +519,12 @@ final class NotchController: NSObject {
         let mouse = NSEvent.mouseLocation
         Pointer.shared.location = isInside ? CGPoint(x: mouse.x - panel.frame.minX, y: panel.frame.maxY - mouse.y) : nil
         if isInside {
+            // Once the pointer arrives, the panel behaves as usual.
+            holdsOpen = false
             cancelPending()
             return
         }
+        if holdsOpen { return }
         if pending == nil {
             schedule(after: 0.2) { controller in
                 if !controller.isMouseInside() { controller.close() }

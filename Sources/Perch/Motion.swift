@@ -4,31 +4,34 @@ import SwiftUI
 /// shape stretches like a physical thing instead of scaling like a picture.
 /// Springs keep their speed when interrupted, so reversing mid-way never jumps.
 enum Motion {
+    /// Below 1 only while filming: the app runs in slow motion and the film is sped back
+    /// up, so every frame of a 120 fps video is a real one.
+    nonisolated(unsafe) static var speed = 1.0
     static func width(opening: Bool) -> Animation {
-        opening ? .spring(response: 0.23, dampingFraction: 0.80) : .spring(response: 0.22, dampingFraction: 0.95)
+        opening ? .spring(response: 0.23, dampingFraction: 0.80).speed(speed) : .spring(response: 0.22, dampingFraction: 0.95).speed(speed)
     }
     static func height(opening: Bool) -> Animation {
-        opening ? .spring(response: 0.26, dampingFraction: 0.86) : .spring(response: 0.19, dampingFraction: 1)
+        opening ? .spring(response: 0.26, dampingFraction: 0.86).speed(speed) : .spring(response: 0.19, dampingFraction: 1).speed(speed)
     }
     /// Logos lower in the list are slightly heavier, so they arrive as a wave with no delays.
     static func logo(index: Int, opening: Bool) -> Animation {
-        opening ? .spring(response: 0.23 + Double(index) * 0.012, dampingFraction: 0.82)
-                : .spring(response: 0.20, dampingFraction: 0.95)
+        opening ? .spring(response: 0.23 + Double(index) * 0.012, dampingFraction: 0.82).speed(speed)
+                : .spring(response: 0.20, dampingFraction: 0.95).speed(speed)
     }
     static func content(showing: Bool) -> Animation {
-        showing ? .easeOut(duration: 0.13) : .easeOut(duration: 0.07)
+        showing ? .easeOut(duration: 0.13).speed(speed) : .easeOut(duration: 0.07).speed(speed)
     }
-    static let race = Animation.spring(response: 0.50, dampingFraction: 0.86)
-    static let droplet = Animation.spring(response: 0.40, dampingFraction: 0.72)
-    static let dropletReturn = Animation.spring(response: 0.36, dampingFraction: 1)
+    static let race = Animation.spring(response: 0.50, dampingFraction: 0.86).speed(speed)
+    static let droplet = Animation.spring(response: 0.40, dampingFraction: 0.72).speed(speed)
+    static let dropletReturn = Animation.spring(response: 0.36, dampingFraction: 1).speed(speed)
     /// The edge facing the next row leads; the other follows.
-    static let highlightLead = Animation.spring(response: 0.22, dampingFraction: 0.86)
-    static let highlightTrail = Animation.spring(response: 0.36, dampingFraction: 0.84)
-    static let swap = Animation.spring(response: 0.30, dampingFraction: 1)
+    static let highlightLead = Animation.spring(response: 0.22, dampingFraction: 0.86).speed(speed)
+    static let highlightTrail = Animation.spring(response: 0.36, dampingFraction: 0.84).speed(speed)
+    static let swap = Animation.spring(response: 0.30, dampingFraction: 1).speed(speed)
     /// Tabs pushing each other sideways.
     static let pushDuration = 0.36
-    static let push = Animation.spring(response: pushDuration, dampingFraction: 1)
-    static let reduced = Animation.easeOut(duration: 0.15)
+    static let push = Animation.spring(response: pushDuration, dampingFraction: 1).speed(speed)
+    static let reduced = Animation.easeOut(duration: 0.15).speed(speed)
 }
 
 /// Rebuilds its content with the in-between value on every frame.

@@ -42,6 +42,10 @@ struct SkillsView: View {
     @State private var viewport = CGRect.zero
     private static let rowHeight: CGFloat = 42
 
+    private static let maxList = NotchModel.skillsHeight - NotchModel.skillFilterHeight
+    private var listHeight: CGFloat { CGFloat(shown.count) * Self.rowHeight + 10 }
+    private var overflows: Bool { listHeight > Self.maxList }
+
     private var shown: [Skill] { (skills ?? []).filter { filter == nil || $0.agent == filter } }
     private var agents: [Agent] { Agent.allCases.filter { agent in (skills ?? []).contains { $0.agent == agent } } }
 
@@ -78,19 +82,18 @@ struct SkillsView: View {
                 .scrollIndicators(.never)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("page")) } action: { viewport = $0 }
                 // Rows fade out at the bottom edge instead of being cut.
-                .mask { LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) }
+                .mask { LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: overflows ? .clear : .black, location: 1)], startPoint: .top, endPoint: .bottom) }
+                .frame(height: min(listHeight, Self.maxList))
                 .id(filter)
                 .transition(.opacity)
             } else {
                 Text(skills == nil ? "Looking for skills" : "No skills installed for Claude Code or Codex")
                     .font(.system(size: 12)).foregroundStyle(.white.opacity(0.7))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, NotchModel.margin).padding(.top, 6)
-                Spacer(minLength: 0)
+                    .padding(.horizontal, NotchModel.margin).padding(.top, 6).padding(.bottom, 18)
             }
         }
         .animation(Motion.swap, value: filter)
-        .frame(height: NotchModel.skillsHeight)
     }
 
     private func row(_ skill: Skill, isActive: Bool) -> some View {

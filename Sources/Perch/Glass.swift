@@ -25,7 +25,7 @@ struct Glass<Outline: View>: View {
             }
             // Covers the glass while closed, so the closed notch is plain black.
             Color.black.opacity(isOpen && !reduceTransparency ? 0 : 1)
-                .animation(.easeOut(duration: isOpen ? 0.22 : 0.08), value: isOpen)
+                .animation(.easeOut(duration: isOpen ? 0.22 : 0.08).speed(Motion.speed), value: isOpen)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .mask { outline }

@@ -61,6 +61,7 @@ final class OrbLayerView: NSView {
             spin.calculationMode = .discrete
             spin.duration = OrbLoop.duration
             spin.repeatCount = .infinity
+            spin.speed = Float(Motion.speed)
             spin.isRemovedOnCompletion = false
             layer.add(spin, forKey: "spin")
         }

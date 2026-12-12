@@ -3,6 +3,7 @@ import SwiftUI
 /// What the droplet says.
 enum Alert: Equatable {
     case session(Session)
+    case crash(Collision)
     /// A used-up limit is full again.
     case limitBack(Limit)
 }
@@ -12,10 +13,12 @@ final class NotchModel: ObservableObject {
     enum Mode: Equatable { case collapsed, peek, open }
     enum Tab: String, CaseIterable { 
         case now = "Now", skills = "Skills"
+        case macs = "Macs"
         /// Its place, from the left.
         var index: Int { Tab.allCases.firstIndex(of: self)! }
     }
-    var tabs: [Tab] { Tab.allCases }
+    /// Without a site there are no other Macs to show.
+    var tabs: [Tab] { account == .noSite ? [.now, .skills] : Tab.allCases }
 
     @Published var sessions: [Session] = []
     @Published var mode: Mode = .collapsed
@@ -23,11 +26,30 @@ final class NotchModel: ObservableObject {
     @Published var isHinting = false
     /// Kept after the droplet goes back, so its text does not vanish on the way.
     @Published var alert: Alert?
+    @Published var collision: Collision?
     @Published var lanes: [RaceLane] = []
-    @Published var tab = Tab.now
+    /// The latest replay, and whether the open panel is showing it.
+    @Published var recap: Recap?
+    @Published var showsRecap = false
+    @Published var account = Account.Status.noSite
+    @Published var flow: Flow?
+    @Published var tab = Tab.now { didSet { if tab != oldValue { shownHeights[tab] = heights[tab] } } }
+    /// What each tab needs for its content, and what the panel gives it now.
+    private var heights: [Tab: CGFloat] = [:]
+    @Published private var shownHeights: [Tab: CGFloat] = [:]
     /// Nil until the Skills tab has been opened.
     @Published var skills: [Skill]?
     @Published var skillFilter: Agent?
+    @Published var macs: [RemoteMac] = []
+    @Published var waiting: [WaitingMember] = []
+    @Published var team: String?
+    @Published var syncStatus = Sync.Status.off
+    @Published var isSharing = false
+    /// Agents on this Mac that are never shared.
+    @Published var privateAgents: Set<String> = []
+    @Published var sharesTitles = false
+    /// Something happened today that can be replayed.
+    @Published var canReplay = false
     /// Nil when Claude Code is not installed.
     @Published var isClaudeConnected: Bool?
     /// True once the open panel has stopped moving. Decorative animation waits for it,
@@ -47,12 +69,15 @@ final class NotchModel: ObservableObject {
     static let footerHeight: CGFloat = 38
     static let dropletSize = CGSize(width: 250, height: 38)
     static let maxRows = 6
+    static let bannerHeight: CGFloat = 50
     static let laneHeight: CGFloat = 38
     static let maxLanes = 4
     static let promptHeight: CGFloat = 34
     static let logoSize: CGFloat = 24
     static let skillFilterHeight: CGFloat = 32
     static let skillsHeight: CGFloat = 318
+    /// What the sign-in and payment card needs, as it reports it.
+    @Published var flowHeight: CGFloat = 138
     /// Panel edge to content. The highlight sits 8 points further out.
     static let margin: CGFloat = 16
     /// Strip under the notch while agents are active. It hangs below the menu bar,
@@ -60,6 +85,16 @@ final class NotchModel: ObservableObject {
     static let lipHeight: CGFloat = 22
 
     var isOpen: Bool { mode == .open }
+
+    /// Grows at once. While its tab is in use it does not shrink, or a switch at the
+    /// bottom could slide out from under the pointer.
+    func report(_ height: CGFloat, for page: Tab) {
+        heights[page] = height
+        let isInUse = isOpen && tab == page
+        if shownHeights[page] != height, !isInUse || height > shownHeights[page] ?? 0 { shownHeights[page] = height }
+    }
+    func resetHeights() { if shownHeights != heights { shownHeights = heights } }
+
     /// Other tabs are made ready after the first opening has stopped moving, then kept,
     /// so every visit slides in complete and no opening pays to build them again.
     func keeps(_ page: Tab) -> Bool { tab == page || hasBeenOpen }
@@ -76,7 +111,7 @@ final class NotchModel: ObservableObject {
 
     var isHidden: Bool { !hasNotch && mode == .collapsed && !showsLip && !isHinting }
     var showsLip: Bool { sessions.contains { $0.state != .idle && $0.state != .open } }
-    private let banner: CGFloat = 0
+    private var banner: CGFloat { collision == nil ? 0 : Self.bannerHeight }
     var raceHeight: CGFloat { lanes.isEmpty ? 0 : CGFloat(lanes.count) * Self.laneHeight + 8 }
     /// Shown until Claude's limits arrive.
     var showsPrompt: Bool { isClaudeConnected != nil && !lanes.contains { $0.limit.agent == .claude } }
@@ -86,8 +121,15 @@ final class NotchModel: ObservableObject {
     }
 
     var size: CGSize {
+        if isOpen, showsRecap, let recap {
+            return CGSize(width: Self.openWidth, height: notch.height + Self.headerHeight
+                          + CGFloat(min(recap.lanes.count, Self.maxRows)) * Self.rowHeight + Self.promptHeight + 6)
+        }
+        if isOpen, flow != nil {
+            return CGSize(width: Self.openWidth, height: notch.height + flowHeight)
+        }
         if isOpen, tab != .now {
-            return CGSize(width: Self.openWidth, height: notch.height + Self.headerHeight + Self.skillsHeight)
+            return CGSize(width: Self.openWidth, height: notch.height + Self.headerHeight + (shownHeights[tab] ?? Self.skillsHeight))
         }
         if isOpen {
             let list = sessions.isEmpty ? Self.rowHeight : CGFloat(rows.count) * Self.rowHeight

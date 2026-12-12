@@ -3,8 +3,18 @@ import ThinkingOrbsKit
 
 struct NotchActions {
     var select: (Session) -> Void = { _ in }
+    var dismissCrash: () -> Void = {}
     var toggleClaude: () -> Void = {}
+    var showRecap: () -> Void = {}
+    var endRecap: () -> Void = {}
+    var togglePrivate: (Session) -> Void = { _ in }
     var showMenu: () -> Void = {}
+    var signIn: () -> Void = {}
+    var toggleSharing: () -> Void = {}
+    var toggleTitles: () -> Void = {}
+    var openTeam: () -> Void = {}
+    var endFlow: () -> Void = {}
+    var shareFromWelcome: () -> Void = {}
     var revealSkill: (Skill) -> Void = { _ in }
 }
 
@@ -79,6 +89,12 @@ struct NotchView: View {
                 Spacer(minLength: 8)
                 Text(session.stepText).font(.system(size: 12, weight: .medium))
                     .foregroundStyle(session.state == .needsYou ? .orange : .green)
+            case .crash(let collision):
+                BumpingLogos(collision: collision, size: 17, plays: isShowing)
+                Text(collision.file).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
+                Spacer(minLength: 8)
+                Text("Both editing").font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
+                    .layoutPriority(1)
             case .limitBack(let limit):
                 Logo(agent: limit.agent, size: 20)
                 Text(limit.name).font(.system(size: 13, weight: .semibold))
@@ -103,8 +119,8 @@ struct NotchView: View {
 
     // MARK: Closed
 
-    private var needsAttention: Bool { model.needsYou > 0 }
-    private let attentionSymbol = "exclamationmark.circle.fill"
+    private var needsAttention: Bool { model.needsYou > 0 || model.collision != nil }
+    private var attentionSymbol: String { model.collision != nil ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill" }
 
     private var lip: some View {
         HStack(spacing: 5) {
@@ -133,8 +149,17 @@ struct NotchView: View {
 
     private var panel: some View {
         ZStack(alignment: .top) {
-            agentsPanel
+            if let flow = model.flow {
+                FlowView(flow: flow, actions: actions) { model.flowHeight = $0 }.transition(.opacity)
+            } else if model.showsRecap, let recap = model.recap {
+                RecapView(recap: recap, isPlaying: model.isSettled, onSelect: actions.select, onBack: actions.endRecap)
+                    .transition(.opacity)
+            } else {
+                agentsPanel.transition(.opacity)
+            }
         }
+        .animation(motion(Motion.content(showing: true)), value: model.showsRecap)
+        .animation(motion(Motion.content(showing: true)), value: model.flow)
         .frame(width: NotchModel.openWidth)
         .padding(.top, model.notch.height)
         // One entrance for the whole panel; rows do not animate separately.
@@ -156,6 +181,7 @@ struct NotchView: View {
     private var pages: some View {
         let top = model.notch.height + NotchModel.headerHeight
         var pages = [AnyView(NowPage(model: model, actions: actions)), AnyView(SkillsPage(model: model, actions: actions))]
+        pages.append(AnyView(MacsPage(model: model, actions: actions)))
         return Strip(index: model.tab.index, step: NotchModel.openWidth, isAnimated: model.isOpen && !reduceMotion,
                      size: CGSize(width: NotchModel.openWidth, height: NotchModel.canvas.height - top),
                      origin: CGPoint(x: (NotchModel.canvas.width - NotchModel.openWidth) / 2, y: top),
@@ -180,6 +206,7 @@ struct NotchView: View {
     }
 
     private var summary: String {
+        if model.tab == .macs { return model.team ?? "Your Macs" }
         if model.tab == .skills { return model.skills.map { $0.count == 1 ? "1 skill" : "\($0.count) skills" } ?? "Skills" }
         if model.sessions.isEmpty { return "All quiet" }
         let parts = [model.needsYou > 0 ? (model.needsYou == 1 ? "1 needs you" : "\(model.needsYou) need you") : nil,
@@ -197,6 +224,9 @@ private struct NowPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let collision = model.collision {
+                CrashBanner(collision: collision, plays: model.isSettled, onDismiss: actions.dismissCrash)
+            }
             if model.sessions.isEmpty {
                 Text("Start an agent and it will show up here")
                     .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
@@ -242,7 +272,15 @@ private struct NowPage: View {
         HStack {
             let hidden = model.sessions.count - model.rows.count
             if hidden > 0 { Text("\(hidden) more not shown") }
+            switch model.account {
+            case .noSite: EmptyView()
+            case .signedOut: pill("Sign in", action: actions.signIn)
+            case .signedIn(let email): Text(email).lineLimit(1).truncationMode(.middle)
+            }
             Spacer()
+            if model.canReplay {
+                Button("Replay today", action: actions.showRecap).buttonStyle(PressStyle())
+            }
             Button(action: actions.showMenu) {
                 Image(systemName: "gearshape.fill").font(.system(size: 12)).frame(width: 24, height: 24).contentShape(Rectangle())
             }
@@ -260,7 +298,21 @@ private struct SkillsPage: View {
     var body: some View {
         if model.keeps(.skills) {
             SkillsView(skills: model.skills, filter: $model.skillFilter, onSelect: actions.revealSkill, isOpen: model.isOpen && model.tab == .skills)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { model.report($0, for: .skills) }
                 .accessibilityHidden(model.tab != .skills)
+        }
+    }
+}
+
+private struct MacsPage: View {
+    @ObservedObject var model: NotchModel
+    let actions: NotchActions
+
+    var body: some View {
+        if model.keeps(.macs) { 
+            MacsView(model: model, actions: actions)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { model.report($0, for: .macs) }
+                .accessibilityHidden(model.tab != .macs)
         }
     }
 }
@@ -287,6 +339,9 @@ private struct Logos: View {
             }
         }
         .animation(motion(Motion.swap), value: model.sessions.map(\.id))
+        // The replay and the sign-in steps draw their own.
+        .opacity(model.isOpen && (model.showsRecap || model.flow != nil) ? 0 : 1)
+        .animation(motion(Motion.content(showing: true)), value: model.flow)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -444,7 +499,7 @@ struct PressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(.easeOut(duration: 0.12).speed(Motion.speed), value: configuration.isPressed)
     }
 }
 

@@ -70,7 +70,7 @@ struct HighlightRows<Rows: View, Bright: View>: View {
         }
         .animation(edge(leads: row < previous), value: row)
         .opacity(isHovering ? 1 : 0)
-        .animation(.easeOut(duration: 0.15), value: isHovering)
+        .animation(.easeOut(duration: 0.15).speed(Motion.speed), value: isHovering)
         .allowsHitTesting(false)
     }
 
