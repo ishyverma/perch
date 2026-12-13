@@ -173,6 +173,23 @@ private func session(_ pid: pid_t, _ agent: Agent, _ state: SessionState, _ path
         history.note([agent], at: at(-5))
         #expect(history.recap(from: at(0), to: at(100))?.lanes.first?.files == 1)
     }
+    @Test func forgetsAgentsADayAfterTheyClose() {
+        var history = ActivityHistory()
+        history.note([session(1, .claude, .working, nil)], at: at(0))
+        history.note([], at: at(10))
+        history.note([], at: at(10 + 24 * 60 - 1))
+        #expect(history.all.count == 1)
+        history.note([], at: at(10 + 24 * 60))
+        #expect(history.all.isEmpty)
+    }
+    @Test func summaryPutsWaitingFirst() {
+        var history = ActivityHistory()
+        history.note([session(1, .claude, .working, nil), session(2, .codex, .working, nil), session(3, .claude, .working, nil)], at: at(10))
+        history.note([session(1, .claude, .idle, nil), session(2, .codex, .needsYou, nil), session(3, .claude, .working, nil)], at: at(50))
+        let recap = history.recap(from: at(0), to: at(100))
+        #expect(recap?.summary == "1 waiting, 1 finished, 1 still working")
+        #expect(recap?.lanes.map(\.session.pid) == [2, 1, 3])
+    }
     @Test func quietAgentsAreLeftOut() {
         #expect(lane([(-10, .idle)]) == nil)
         #expect(lane([(-10, .running)]) == nil)
