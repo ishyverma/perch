@@ -13,3 +13,4 @@ if [[ "$(xcode-select -p)" == "$tools" ]]; then
 fi
 scripts/config.sh
 swift test ${flags[@]+"${flags[@]}"}
+scripts/test-status.sh
