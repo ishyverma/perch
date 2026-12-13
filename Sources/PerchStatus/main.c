@@ -5,6 +5,7 @@
 // from <folder>/command with the same input. Whatever fails, the user's
 // status line still runs.
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,7 @@ static char *read_all(int fd, size_t *length) {
     if (!data) return NULL;
     for (;;) {
         ssize_t n = read(fd, data + used, capacity - used);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
         used += (size_t)n;
         if (used == capacity) {
@@ -34,6 +36,7 @@ static char *read_all(int fd, size_t *length) {
 static int write_all(int fd, const char *data, size_t length) {
     while (length > 0) {
         ssize_t n = write(fd, data, length);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return 0;
         data += n;
         length -= (size_t)n;
