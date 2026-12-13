@@ -1,11 +1,17 @@
 #!/bin/bash
-# Builds dist/Perch-<version>.dmg. Not notarized: that needs an Apple Developer account.
+# Builds dist/Perch-<version>.dmg. With PERCH_SIGN_ID and PERCH_NOTARY_PROFILE set, it is
+# signed and notarized too. See docs/RELEASING.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Never share a build that points at this Mac.
 export PERCH_SITE_URL="${PERCH_SITE_URL:-live}"
 dist=${PERCH_DIST:-dist}
+if [[ -n "${PERCH_NOTARY_PROFILE:-}" && -z "${PERCH_SIGN_ID:-}" ]]; then
+  echo "Set PERCH_SIGN_ID too: Apple only notarizes signed apps." >&2; exit 1
+fi
 ./build.sh
+# The app gets its own ticket, since it leaves the disk image behind.
+if [[ -n "${PERCH_NOTARY_PROFILE:-}" ]]; then scripts/notarize.sh "$dist/Perch.app"; fi
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$dist"/Perch.app/Contents/Info.plist)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 ditto "$dist"/Perch.app "$work/Perch.app"
@@ -22,4 +28,6 @@ To remove it: open the panel, click the gear, turn off Show Claude Limits and Op
 T
 out="$dist/Perch-$version.dmg"
 hdiutil create -volname Perch -srcfolder "$work" -fs HFS+ -format UDZO -ov -quiet "$out"
+if [[ -n "${PERCH_SIGN_ID:-}" ]]; then codesign --force --timestamp --sign "$PERCH_SIGN_ID" "$out"; fi
+if [[ -n "${PERCH_NOTARY_PROFILE:-}" ]]; then scripts/notarize.sh "$out"; fi
 echo "Built $PWD/$out ($(du -h "$out" | cut -f1 | tr -d ' '))"
