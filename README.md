@@ -47,7 +47,7 @@ Claude limits are off until you click **Connect**. That changes one value in Cla
 
 - Claude's session files are not documented by Anthropic, so an update to Claude Code can break what Perch shows.
 - On a display without a notch, Perch draws its own and hides it when nothing is running.
-- `dist/Perch.app/Contents/MacOS/Perch --dump` prints every session Perch can see.
+- `dist/Perch.app/Contents/MacOS/Perch --dump` prints every session Perch can see, and `--version` prints which version it is.
 
 ## Credits
 

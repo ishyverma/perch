@@ -2,6 +2,12 @@ import AppKit
 
 let arguments = CommandLine.arguments
 
+if arguments.contains("--version") {
+    let info = Bundle.main.infoDictionary ?? [:]
+    print("Perch \(info["CFBundleShortVersionString"] ?? "unknown") (\(info["CFBundleVersion"] ?? "unknown"))")
+    exit(0)
+}
+
 if arguments.contains("--dump") {
     let start = Date()
     let sessions = ClaudeSource(onChange: { _ in }).snapshot() + TerminalAgentSource(onChange: { _ in }).snapshot()
