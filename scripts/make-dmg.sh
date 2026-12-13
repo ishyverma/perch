@@ -16,10 +16,12 @@ version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$dist"/
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 ditto "$dist"/Perch.app "$work/Perch.app"
 ln -s /Applications "$work/Applications"
-cat > "$work/Read me first.txt" <<'T'
+if [[ -n "${PERCH_NOTARY_PROFILE:-}" ]]; then steps="2. Open it."
+else steps="2. Open it. macOS will say it cannot check the app, because this early version is not notarized by Apple yet.
+3. Go to System Settings > Privacy & Security, scroll down, and click Open Anyway."; fi
+cat > "$work/Read me first.txt" <<T
 1. Drag Perch to Applications.
-2. Open it. macOS will say it cannot check the app, because this early version is not notarized by Apple yet.
-3. Go to System Settings > Privacy & Security, scroll down, and click Open Anyway.
+$steps
 
 Perch lives in the notch. Hover over it to open it.
 Needs an Apple silicon Mac with macOS 14 or later.
