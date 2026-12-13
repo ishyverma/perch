@@ -45,5 +45,6 @@ sign=(codesign --force --options runtime --sign "${PERCH_SIGN_ID:--}")
 if [[ -n "${PERCH_SIGN_ID:-}" ]]; then sign+=(--timestamp); fi
 "${sign[@]}" "$app/Contents/MacOS/perch-status"
 "${sign[@]}" "$app"
+codesign --verify --deep --strict "$app"
 echo "Built $PWD/$app"
 if [[ "${1:-}" == "--run" ]]; then open "$app"; fi
