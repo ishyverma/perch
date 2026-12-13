@@ -38,7 +38,9 @@ P
 read -r version build < VERSION
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$build" "$app/Contents/Info.plist"
-codesign --force --sign - "$app/Contents/MacOS/perch-status"
-codesign --force --sign - "$app"
+# The hardened runtime is on in every build, so a problem with it shows up before a release.
+sign=(codesign --force --options runtime --sign -)
+"${sign[@]}" "$app/Contents/MacOS/perch-status"
+"${sign[@]}" "$app"
 echo "Built $PWD/$app"
 if [[ "${1:-}" == "--run" ]]; then open "$app"; fi
