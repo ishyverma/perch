@@ -31,7 +31,7 @@ You need macOS 14 or later, an Apple silicon Mac, and Xcode or the Command Line 
 ./build.sh --run
 ```
 
-The app lands in `dist/Perch.app`. Run the tests with `./test.sh`, and make a disk image with `scripts/make-dmg.sh`. The disk image is not notarized, so macOS asks whoever opens it to allow it in System Settings.
+The app lands in `dist/Perch.app`. Run the tests with `./test.sh`, and make a disk image with `scripts/make-dmg.sh`. Without an Apple Developer certificate the disk image is not notarized, so macOS asks whoever opens it to allow it in System Settings. [docs/RELEASING.md](docs/RELEASING.md) covers signing and notarizing.
 
 Signing in goes through [perchnotch.vercel.app](https://perchnotch.vercel.app). To build an app that never contacts it, run `PERCH_SITE_URL=none ./build.sh`. That leaves out other Macs and teams, and keeps everything else.
 
