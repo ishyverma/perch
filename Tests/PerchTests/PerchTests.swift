@@ -83,6 +83,29 @@ private func session(_ pid: pid_t, _ agent: Agent, _ state: SessionState, _ path
     }
 }
 
+@Suite struct CodexLogTests {
+    private func log(_ lines: [String]) -> CodexLog {
+        var log = CodexLog(url: URL(fileURLWithPath: "/nowhere"))
+        for line in lines { log.read(Data(line.utf8), folder: "/work") }
+        return log
+    }
+    @Test func followsATurn() {
+        let started = #"{"payload":{"type":"task_started"}}"#
+        let patch = #"{"payload":{"type":"custom_tool_call","name":"apply_patch"}}"#
+        let busy = log([started, patch])
+        #expect(busy.state == .working && busy.activity.step == "Editing files")
+        #expect(log([started, patch, #"{"payload":{"type":"turn_aborted"}}"#]).state == .idle)
+        #expect(log(["not json", "{}"]).state == nil)
+    }
+    @Test func countsOnlyPatchesThatWorked() {
+        func patch(_ worked: Bool) -> String {
+            #"{"timestamp":"2027-01-15T08:00:00.000Z","payload":{"type":"patch_apply_end","success":\#(worked),"changes":{"/work/x.ts":{}}}}"#
+        }
+        #expect(log([patch(true)]).edits.files.keys.contains("/work/x.ts"))
+        #expect(log([patch(false)]).edits.files.isEmpty)
+    }
+}
+
 @Suite struct LongLogTests {
     @Test func looksPastAHugeLastEntry() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).jsonl")
