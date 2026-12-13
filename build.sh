@@ -1,5 +1,6 @@
 #!/bin/bash
 # Builds dist/Perch.app. Pass --run to launch it.
+# Set PERCH_SIGN_ID to a "Developer ID Application" certificate to sign it for other Macs.
 set -euo pipefail
 cd "$(dirname "$0")"
 # The macOS 27 SDK needs a SwiftUI plugin that ships only with full Xcode.
@@ -39,7 +40,9 @@ read -r version build < VERSION
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$build" "$app/Contents/Info.plist"
 # The hardened runtime is on in every build, so a problem with it shows up before a release.
-sign=(codesign --force --options runtime --sign -)
+sign=(codesign --force --options runtime --sign "${PERCH_SIGN_ID:--}")
+# Apple only notarizes signatures with a timestamp from its server.
+if [[ -n "${PERCH_SIGN_ID:-}" ]]; then sign+=(--timestamp); fi
 "${sign[@]}" "$app/Contents/MacOS/perch-status"
 "${sign[@]}" "$app"
 echo "Built $PWD/$app"
