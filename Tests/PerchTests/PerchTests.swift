@@ -220,6 +220,13 @@ private func session(_ pid: pid_t, _ agent: Agent, _ state: SessionState, _ path
         #expect(SkillLibrary.frontMatter("---\ndescription: \"Say \\\"hi\\\"\"\n---")["description"] == "Say \"hi\"")
         #expect(SkillLibrary.frontMatter("# No front matter").isEmpty)
     }
+    @Test func readsWindowsLineEndings() {
+        #expect(SkillLibrary.frontMatter("---\r\nname: pdf\r\ndescription: |\r\n  One\r\n  two.\r\n---\r\n") == ["name": "pdf", "description": "One two."])
+    }
+    @Test func survivesFrontMatterThatNeverEnds() {
+        #expect(SkillLibrary.frontMatter("---\nname: 'it''s'") == ["name": "it's"])
+        #expect(SkillLibrary.frontMatter("---").isEmpty)
+    }
     @Test func findsEachSkillOnce() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
