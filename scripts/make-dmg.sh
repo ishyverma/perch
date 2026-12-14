@@ -26,7 +26,7 @@ $steps
 Perch lives in the notch. Hover over it to open it.
 Needs an Apple silicon Mac with macOS 14 or later.
 
-To remove it: open the panel, click the gear, turn off Show Claude Limits and Open at Login, quit, then delete the app.
+To remove it: open the panel, click the gear, turn off Show Claude Limits, Show Antigravity Limits, Allow or Deny from the Notch and Open at Login, quit, then delete the app.
 T
 out="$dist/Perch-$version.dmg"
 hdiutil create -volname Perch -srcfolder "$work" -fs HFS+ -format UDZO -ov -quiet "$out"

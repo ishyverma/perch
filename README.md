@@ -2,7 +2,7 @@
 
 # Perch
 
-Your AI coding agents, in the Mac notch. **[Download](https://perchnotch.vercel.app)**
+Your AI coding agents, in the Mac notch. **[Download](https://perchnotch.vercel.app)** or see [what is new](https://perchnotch.vercel.app/changelog)
 
 Perch is a native macOS app that hangs a small strip under the notch while agents are running. Hover over it to see every agent, what it is doing, and how much of each plan is left. It is free, with every feature included.
 
@@ -10,7 +10,15 @@ Perch is a native macOS app that hangs a small strip under the notch while agent
 
 - **Agents.** Shows each running agent, its project and its current step. Click one to go to its window.
 - **Alerts.** A drop falls out of the notch when an agent finishes or needs a reply, with a sound of its own.
-- **Limits.** Every account, when it resets, and when it will run dry at the current pace.
+- **Allow or deny.** When Claude Code asks permission, the notch shows the exact command or edit. Answer there or in the terminal, whichever you reach first. Off until you turn it on.
+- **What it did.** A finished agent shows its last message, the lines it changed and whether its tests passed. Reply from the same place.
+- **Limits.** Every account, when it resets, and when it will run dry at the current pace. The agent you use most comes first, or the one you choose.
+- **Start here.** Opens a terminal on the Claude or Codex account with the most room left.
+- **Going nowhere.** Says so when an agent's command keeps failing, or it has been quiet for 10 minutes.
+- **Back from a limit.** When a limit that stopped an agent resets, one click carries on.
+- **Your day as a picture.** How long your agents worked, to copy or save. Also by the week.
+- **A bird.** It pecks while agents work, sleeps when they are done, and panics when a limit is nearly gone.
+- **Keyboard.** Control-Option-P opens the notch. Arrows choose an agent, Return goes to it, and Command-Return or Command-Delete answers a request.
 - **Same-file warning.** Says so when two working agents edit the same file.
 - **Replay.** Plays back what every agent did while you were away, or today.
 - **Skills.** Every skill installed for Claude Code and Codex, by source.
@@ -19,9 +27,10 @@ Perch is a native macOS app that hangs a small strip under the notch while agent
 | Agent | What Perch can see |
 | --- | --- |
 | Claude Code, Codex | Current step, model, tokens in context, and when it needs you |
-| Cursor and Antigravity apps | Whether an agent is working |
+| Antigravity command (`agy`) | What it is doing, and its limits, once you connect it |
+| Cursor and Antigravity apps | Whether an agent is working. They do not say when they finish, so Perch works it out from a minute of silence |
 | OpenCode app | That it is open |
-| Gemini, Antigravity, Cursor CLI, Grok, Hermes, OpenCode, Amp, Copilot | That it is running in a terminal |
+| Gemini, Cursor CLI, Grok, Hermes, OpenCode, Amp, Copilot | That it is running in a terminal |
 
 ## Build it
 
@@ -41,7 +50,13 @@ Perch reads files that agents already keep on your Mac. It makes no network requ
 
 If you sign in, it checks in about once a day. If you also turn on sharing, it sends which agents run, their model, the project folder's name, their state and times, and how many files and tokens they used. Task titles are sent only if you turn them on too. Prompts, replies, code and file names are never sent.
 
-Claude limits are off until you click **Connect**. That changes one value in Claude Code's `settings.json`, the status line command. Your own status line keeps running, a backup is kept in `~/Library/Application Support/Perch`, and turning it off puts the file back exactly as it was.
+Claude limits are off until you click **Connect**. That changes one value in Claude Code's `settings.json`, the status line command. Your own status line keeps running, a backup is kept in `~/Library/Application Support/Perch`, and turning it off puts the file back exactly as it was. Antigravity limits work the same way, in `~/.gemini/antigravity-cli/settings.json`.
+
+Allow or Deny from the Notch adds one `PermissionRequest` hook to the same Claude Code file. Requests go to Perch through a socket only your user account can open, and are never saved or sent anywhere. Nothing is allowed without your click, and if Perch is closed Claude asks in the terminal as usual.
+
+How long each agent worked, with project names, is kept for 30 days in `~/Library/Application Support/Perch/usage.json`. It stays on your Mac.
+
+Replies are typed for you in tmux, Terminal and iTerm. macOS asks for your permission the first time for the last two. In other terminals, the reply is copied for you to paste.
 
 ## Good to know
 
