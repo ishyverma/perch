@@ -154,7 +154,10 @@ struct NotchView: View {
         .padding(.trailing, 12)
         .frame(width: model.notch.width, height: NotchModel.lipHeight - 4, alignment: .trailing)
         .overlay {
-            if model.showsBird { BirdView(mood: model.birdMood, isMoving: model.showsLip && !model.isOpen && !reduceMotion).accessibilityHidden(true) }
+            if model.showsBird {
+                BirdView(mood: model.birdMood, isMoving: model.showsLip && !model.isOpen && !reduceMotion)
+                    .offset(x: model.birdOffset).accessibilityHidden(true)
+            }
         }
         .offset(y: model.notch.height)
         .opacity(model.showsLip && !model.isOpen ? 1 : 0)

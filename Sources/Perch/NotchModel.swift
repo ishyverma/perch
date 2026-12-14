@@ -141,6 +141,15 @@ final class NotchModel: ObservableObject {
         }
         return isLow ? .panicking : working > 0 ? .working : .asleep
     }
+    /// From the middle of the notch to the middle of the space between the logos and the count,
+    /// which is where the bird looks centered.
+    var birdOffset: CGFloat {
+        let logos = agents.isEmpty ? 12 : 8 + CGFloat(agents.count) * 19
+        // Room for the orb is kept while it is away, so the bird stays put as agents start and stop.
+        let count: CGFloat = sessions.count > 1 ? 40 : 27
+        // The drawing has three more empty columns on its right than on its left.
+        return (logos - count) / 2 + 1.5
+    }
     private var banner: CGFloat { collision == nil ? 0 : Self.bannerHeight }
     var raceHeight: CGFloat { lanes.isEmpty ? 0 : CGFloat(lanes.count) * Self.laneHeight + 8 }
     /// Says why the main agent's limits are missing, and what to do about it.
