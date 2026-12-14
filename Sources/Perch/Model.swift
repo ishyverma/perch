@@ -45,6 +45,12 @@ struct Session: Identifiable, Equatable {
     var mac: String?
     var activity = Activity()
     var edits = Edits()
+    var turn = Turn()
+    /// Grows as the session uses its plan.
+    var spent = 0.0
+    var lastEventAt: Date?
+    /// What the agent's own "resume" command needs, where `sessionId` is not it.
+    var resumeId: String?
     /// Its state is worked out from files changing, not reported, so "finished" is only likely.
     var isGuess = false
 

@@ -150,6 +150,10 @@ final class AppAgentSource: @unchecked Sendable {
                 if session.state == .working, now.timeIntervalSince(log.changedAt) > 300 { session.state = .idle }
                 session.activity = codex.activity
                 session.edits = codex.edits
+                session.turn = codex.turn
+                session.spent = codex.spent
+                session.lastEventAt = codex.lastEventAt
+                session.resumeId = CodexLog.sessionId(of: file)
                 return session
             }
             if log.agent == .antigravity {

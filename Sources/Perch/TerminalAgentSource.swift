@@ -70,6 +70,10 @@ final class TerminalAgentSource {
                 session.state = rollout.log.state ?? .idle
                 session.activity = rollout.log.activity
                 session.edits = rollout.log.edits
+                session.turn = rollout.log.turn
+                session.spent = rollout.log.spent
+                session.lastEventAt = rollout.log.lastEventAt
+                session.resumeId = CodexLog.sessionId(of: rollout.log.url)
             }
             return session
         }.sorted(by: Session.inDisplayOrder)

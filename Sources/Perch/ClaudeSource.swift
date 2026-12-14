@@ -75,6 +75,9 @@ final class ClaudeSource {
                 }
                 session.activity = logs[id]?.activity ?? Activity()
                 session.edits = logs[id]?.edits ?? Edits()
+                session.turn = logs[id]?.turn ?? Turn()
+                session.spent = logs[id]?.spent ?? 0
+                session.lastEventAt = logs[id]?.lastEventAt
                 sessions.append(session)
             }
         }
@@ -101,7 +104,7 @@ final class ClaudeSource {
     }
 
     /// Nil for the default folder; "work" for ~/.claude-work.
-    private static func account(of dir: URL) -> String? {
+    static func account(of dir: URL) -> String? {
         let folder = dir.lastPathComponent
         return folder == ".claude" ? nil : String(folder.dropFirst(".claude-".count))
     }
