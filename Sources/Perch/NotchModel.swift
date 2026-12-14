@@ -6,6 +6,9 @@ enum Alert: Equatable {
     case crash(Collision)
     /// A used-up limit is full again.
     case limitBack(Limit)
+    case approval(Approval)
+    /// Going nowhere, and why.
+    case stuck(Session, String)
 }
 
 @MainActor
@@ -28,6 +31,22 @@ final class NotchModel: ObservableObject {
     @Published var alert: Alert?
     @Published var collision: Collision?
     @Published var lanes: [RaceLane] = []
+    /// Fills the panel until it is dealt with.
+    @Published var card: Card? { didSet { if card != oldValue { cardNote = nil } } }
+    @Published var cardNote: String?
+    @Published var cardHeight: CGFloat = 200
+    /// Waiting for a yes or no, oldest first.
+    @Published var approvals: [Approval] = []
+    /// Why each stuck session is stuck.
+    @Published var stuck: [String: String] = [:]
+    /// Roughly how much of a limit each session used, such as "40% of 5h".
+    @Published var shares: [String: String] = [:]
+    @Published var best: BestAccount?
+    /// Whose limits come first.
+    @Published var mainAgent = Agent.claude
+    /// Nil without Antigravity's command.
+    @Published var isAntigravityConnected: Bool?
+    @Published var showsBird = false
     /// The latest replay, and whether the open panel is showing it.
     @Published var recap: Recap?
     @Published var showsRecap = false
@@ -72,6 +91,7 @@ final class NotchModel: ObservableObject {
     static let bannerHeight: CGFloat = 50
     static let laneHeight: CGFloat = 38
     static let maxLanes = 4
+    static let bestHeight: CGFloat = 36
     static let promptHeight: CGFloat = 34
     static let logoSize: CGFloat = 24
     static let skillFilterHeight: CGFloat = 32
@@ -100,7 +120,7 @@ final class NotchModel: ObservableObject {
     func keeps(_ page: Tab) -> Bool { tab == page || hasBeenOpen }
     var rows: ArraySlice<Session> { sessions.prefix(Self.maxRows) }
     var working: Int { sessions.filter { $0.state == .working }.count }
-    var needsYou: Int { sessions.filter { $0.state == .needsYou }.count }
+    var needsYou: Int { max(approvals.count, sessions.filter { $0.state == .needsYou }.count) }
 
     /// Agents shown beside the closed notch, most urgent first.
     var agents: [Agent] {
@@ -110,17 +130,38 @@ final class NotchModel: ObservableObject {
     }
 
     var isHidden: Bool { !hasNotch && mode == .collapsed && !showsLip && !isHinting }
-    var showsLip: Bool { sessions.contains { $0.state != .idle && $0.state != .open } }
+    var showsLip: Bool {
+        // The bird has somewhere to sleep while agents are open with nothing to do.
+        !approvals.isEmpty || sessions.contains { $0.state != .idle && $0.state != .open } || (showsBird && sessions.contains { $0.state == .idle })
+    }
+    var birdMood: BirdView.Mood {
+        let isLow = lanes.contains { lane in
+            guard lane.limit.agent == mainAgent, lane.outcome != .wasReset else { return false }
+            return lane.left <= 10
+        }
+        return isLow ? .panicking : working > 0 ? .working : .asleep
+    }
     private var banner: CGFloat { collision == nil ? 0 : Self.bannerHeight }
     var raceHeight: CGFloat { lanes.isEmpty ? 0 : CGFloat(lanes.count) * Self.laneHeight + 8 }
-    /// Shown until Claude's limits arrive.
-    var showsPrompt: Bool { isClaudeConnected != nil && !lanes.contains { $0.limit.agent == .claude } }
+    /// Says why the main agent's limits are missing, and what to do about it.
+    enum Prompt: Equatable { case connect(Agent), waiting(Agent), needsCommand, none(Agent) }
+    var prompt: Prompt? {
+        guard !lanes.contains(where: { $0.limit.agent == mainAgent }) else { return nil }
+        switch mainAgent {
+        case .claude: return isClaudeConnected.map { $0 ? .waiting(.claude) : .connect(.claude) }
+        case .codex: return .waiting(.codex)
+        case .antigravity: return isAntigravityConnected.map { $0 ? .waiting(.antigravity) : .connect(.antigravity) } ?? .needsCommand
+        default: return Prompt.none(mainAgent)
+        }
+    }
+    var showsPrompt: Bool { prompt != nil }
 
     var collapsedSize: CGSize {
         CGSize(width: notch.width, height: notch.height + (showsLip ? Self.lipHeight : 0))
     }
 
     var size: CGSize {
+        if isOpen, card != nil { return CGSize(width: Self.openWidth, height: notch.height + cardHeight) }
         if isOpen, showsRecap, let recap {
             return CGSize(width: Self.openWidth, height: notch.height + Self.headerHeight
                           + CGFloat(min(recap.lanes.count, Self.maxRows)) * Self.rowHeight + Self.promptHeight + 6)
@@ -134,7 +175,7 @@ final class NotchModel: ObservableObject {
         if isOpen {
             let list = sessions.isEmpty ? Self.rowHeight : CGFloat(rows.count) * Self.rowHeight
             return CGSize(width: Self.openWidth, height: notch.height + Self.headerHeight + banner + list + raceHeight
-                              + (showsPrompt ? Self.promptHeight : 0) + Self.footerHeight)
+                              + (showsPrompt ? Self.promptHeight : 0) + (best == nil ? 0 : Self.bestHeight) + Self.footerHeight)
         }
         return CGSize(width: collapsedSize.width, height: collapsedSize.height + (isHinting ? 5 : 0))
     }

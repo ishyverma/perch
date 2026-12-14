@@ -33,6 +33,7 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Perch sign-in</string><key>CFBundleURLSchemes</key><array><string>perch</string></array></dict></array>
+<key>NSAppleEventsUsageDescription</key><string>Perch types your replies into the terminal your agent runs in.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 P
@@ -44,7 +45,8 @@ sign=(codesign --force --options runtime --sign "${PERCH_SIGN_ID:--}")
 # Apple only notarizes signatures with a timestamp from its server.
 if [[ -n "${PERCH_SIGN_ID:-}" ]]; then sign+=(--timestamp); fi
 "${sign[@]}" "$app/Contents/MacOS/perch-status"
-"${sign[@]}" "$app"
+# Lets it ask to type replies into Terminal and iTerm.
+"${sign[@]}" --entitlements Resources/Perch.entitlements "$app"
 codesign --verify --deep --strict "$app"
 echo "Built $PWD/$app"
 if [[ "${1:-}" == "--run" ]]; then open "$app"; fi

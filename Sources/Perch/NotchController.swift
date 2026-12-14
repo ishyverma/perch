@@ -27,6 +27,12 @@ final class ClickHostingView<Content: View>: NSHostingView<Content> {
     override func mouseEntered(with event: NSEvent) { if hearsPointer() { super.mouseEntered(with: event) } }
 }
 
+/// Takes the keyboard without making Perch the active app, and only when it has a use for it.
+final class NotchPanel: NSPanel {
+    var mayHaveKeyboard: () -> Bool = { false }
+    override var canBecomeKey: Bool { mayHaveKeyboard() }
+}
+
 @MainActor
 final class NotchController: NSObject {
     let model = NotchModel()
@@ -50,7 +56,23 @@ final class NotchController: NSObject {
     /// Set while a replay opened by itself, so the returning pointer does not close it.
     private var holdsOpen = false
     private var recapEnd: DispatchWorkItem?
+    /// Ready to go on now that its limit is back. Offered once, at the next opening.
+    private var offered: Session?
     private var isShowingMenu = false
+    private var filter = AlertFilter()
+    private var stuckWatch = StuckWatch()
+    private var limitShares = LimitShares()
+    private var usage: UsageLog
+    /// Stopped by a limit, to go on with once it is back. Kept after the session closes.
+    private var stopped: [String: Session] = [:]
+    private var keyMonitor: Any?
+    private lazy var shortcut = Shortcut { [weak self] in self?.toggleFromKeyboard() }
+    /// Set by the app, which owns the connection to Claude.
+    var onAnswer: (Approval, Approval.Answer) -> Void = { _, _ in }
+    var onToggleAntigravity: () -> Void = {}
+    var onToggleApprovals: () -> Void = {}
+    var asksPerch: () -> Bool? = { nil }
+    var takesShortcut = false { didSet { shortcut.isOn = takesShortcut && Prefs.usesShortcut } }
     /// Off in the demo, which brings its own.
     var loadsSkills = true
     var onToggleClaude: () -> Void = {}
@@ -62,8 +84,9 @@ final class NotchController: NSObject {
     private var tabWatcher: AnyCancellable?
     private let sync: Sync
 
-    init(account: Account, defaults: UserDefaults = .standard) {
+    init(account: Account, defaults: UserDefaults = .standard, usage: UsageLog = UsageLog(file: nil)) {
         self.account = account
+        self.usage = usage
         sync = Sync(account: account, defaults: defaults)
         super.init()
         startSync()
@@ -84,6 +107,16 @@ final class NotchController: NSObject {
         panel.contentView = host
         panel.ignoresMouseEvents = true
         panel.acceptsMouseMovedEvents = true
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.mayHaveKeyboard = { [weak model] in model?.isOpen ?? false }
+        model.showsBird = Prefs.showsBird
+        // Clicking anywhere else is done with it.
+        NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.model.isOpen, !self.isShowingMenu, !self.isMouseInside() else { return }
+                self.close()
+            }
+        }
 
         let hover = HoverView()
         hover.onEnter = { [weak self] in
@@ -162,20 +195,228 @@ final class NotchController: NSObject {
             model.tab = .macs
             model.flow = nil
         }
+        actions.showFinished = { [weak self] session in self?.model.card = .finished(session) }
+        actions.startBest = { [weak self] in self?.chooseFolder() }
+        actions.connectAntigravity = { [weak self] in self?.close(); self?.onToggleAntigravity() }
+        actions.card = makeCardActions()
         return actions
+    }
+
+    private func makeCardActions() -> CardActions {
+        var actions = CardActions()
+        actions.answer = { [weak self] approval, answer in self?.answer(approval, answer) }
+        actions.close = { [weak self] in self?.endCard() }
+        actions.reply = { [weak self] session, text in self?.reply(text, to: session) }
+        actions.resume = { [weak self] session in self?.resume(session) }
+        actions.changeWrap = { [weak self] wrap in self?.showWrap(wrap.span, showsProject: wrap.showsProject) }
+        actions.copyWrap = { [weak self] wrap in
+            guard let png = WrapPicture.png(wrap) else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setData(png, forType: .png)
+            self?.model.cardNote = "Copied"
+        }
+        actions.saveWrap = { [weak self] wrap in
+            guard let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first, let png = WrapPicture.png(wrap) else { return }
+            let name = "Perch \(wrap.span.rawValue.lowercased()) \(Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).timeSeparator(.omitted)))"
+            let file = folder.appendingPathComponent("\(name).png")
+            do { try png.write(to: file) } catch { self?.model.cardNote = "Could not save it"; return }
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+            self?.model.cardNote = "Saved to Downloads"
+        }
+        return actions
+    }
+
+    // MARK: Cards
+
+    private func endCard() {
+        if let next = model.approvals.first { model.card = .approval(next) } else { model.card = nil }
+        present() // The panel may have shrunk away from the pointer.
+    }
+
+    func asked(_ approval: Approval) {
+        model.approvals.append(approval)
+        if model.isOpen {
+            // Whatever is being read or typed is not interrupted. Closing it brings this up.
+            if model.card == nil, model.flow == nil, !model.showsRecap, model.tab == .now { model.card = .approval(approval) }
+        } else if Prefs.alerts != .off, !Prefs.muted.contains(.claude) {
+            peek(.approval(approval), for: 8)
+        }
+        if Prefs.alerts != .off, !Prefs.muted.contains(.claude) { Sounds.play(.needsYou(.claude)) }
+        layoutSensor()
+    }
+
+    /// Answered in the terminal, or its session ended.
+    func withdrawn(_ id: UUID) {
+        model.approvals.removeAll { $0.id == id }
+        if case .approval(let shown) = model.card, shown.id == id { endCard() }
+        if case .approval(let shown) = model.alert, shown.id == id, model.mode == .peek { model.mode = .collapsed }
+        layoutSensor()
+    }
+
+    private func answer(_ approval: Approval, _ answer: Approval.Answer) {
+        onAnswer(approval, answer)
+        model.approvals.removeAll { $0.id == approval.id }
+        if answer == .terminal {
+            if let session = model.sessions.first(where: { $0.sessionId == approval.sessionId }) { TerminalJump.activate(pid: session.pid) }
+            close()
+        } else if model.approvals.isEmpty {
+            close()
+        } else {
+            endCard()
+        }
+    }
+
+    private func reply(_ text: String, to session: Session) {
+        guard let now = model.sessions.first(where: { $0.id == session.id }) else { model.cardNote = "This session has closed"; return }
+        // What it is asking may have changed since the card opened, and this would answer it.
+        guard now.state == .idle else { model.cardNote = "It is busy. Open it to reply"; return }
+        Task {
+            switch await TerminalReply.send(text, to: now) {
+            case .sent: model.cardNote = "Sent"
+            case .copied: model.cardNote = "Copied. Paste it there with ⌘V"
+            }
+        }
+    }
+
+    private func resume(_ session: Session) {
+        stopped[session.id] = nil
+        if let open = model.sessions.first(where: { $0.id == session.id }) {
+            model.card = .finished(open)
+            return reply("continue", to: open)
+        }
+        guard let folder = session.folder else { return }
+        start(session.agent, account: session.account, in: folder, resuming: session.resumeId ?? session.sessionId)
+    }
+
+    private func start(_ agent: Agent, account: String?, in folder: String, resuming id: String? = nil) {
+        close()
+        do { try Launcher.start(agent, account: account, in: folder, resuming: id) } catch { NSAlert(error: error).runModal() }
+    }
+
+    private func chooseFolder() {
+        guard let best = model.best else { return }
+        let settings = SettingsMenu()
+        settings.label("Start \(best.name) in")
+        for folder in Prefs.recentFolders where FileManager.default.fileExists(atPath: folder) {
+            settings.add((folder as NSString).abbreviatingWithTildeInPath) { [weak self] in self?.start(best.agent, account: best.account, in: folder) }
+        }
+        settings.line()
+        settings.add("Other Folder…") { [weak self] in
+            self?.close()
+            let picker = NSOpenPanel()
+            (picker.canChooseDirectories, picker.canChooseFiles) = (true, false)
+            NSApp.activate()
+            guard picker.runModal() == .OK, let folder = picker.url?.path else { return }
+            self?.start(best.agent, account: best.account, in: folder)
+        }
+        show(settings)
+    }
+
+    private func showWrap(_ span: Wrap.Span, showsProject: Bool = false) {
+        model.card = .wrap(Wrap(span: span, usage: usage.total(days: span == .day ? 1 : 7), showsProject: showsProject))
+        present()
+    }
+
+    func saveUsage() { usage.save() }
+
+    // MARK: Keyboard
+
+    func toggleFromKeyboard() {
+        if model.isOpen { return close() }
+        open()
+        holdsOpen = true
+        panel.makeKey()
+        if model.card == nil, !model.sessions.isEmpty { model.selectedRow = 0 }
+    }
+
+    /// True when the key was used.
+    private func handle(_ event: NSEvent) -> Bool {
+        guard model.isOpen, panel.isKeyWindow else { return false }
+        let isCommand = event.modifierFlags.contains(.command)
+        if event.keyCode == 53 { // Escape
+            if case .approval = model.card { close() } else if model.card != nil { endCard() } else { close() }
+            return true
+        }
+        if case .approval(let approval) = model.card {
+            guard isCommand, !event.isARepeat else { return false }
+            if event.keyCode == 36 { answer(approval, .allow); return true }
+            if event.keyCode == 51 { answer(approval, .deny); return true }
+            return false
+        }
+        guard model.card == nil, model.flow == nil, !model.showsRecap, model.tab == .now, !model.rows.isEmpty else { return false }
+        let last = model.rows.count - 1, row = min(model.selectedRow ?? -1, last)
+        switch event.keyCode {
+        case 125: model.selectedRow = min(row + 1, last)
+        case 126: model.selectedRow = max(row - 1, 0)
+        case 124: // Right: what a finished agent did.
+            guard row >= 0, model.rows[row].turn.message != nil, model.rows[row].state == .idle else { return false }
+            model.card = .finished(model.rows[row])
+        case 36:
+            guard row >= 0 else { return false }
+            TerminalJump.activate(pid: model.rows[row].pid)
+            close()
+        default: return false
+        }
+        return true
+    }
+
+    // MARK: News
+
+    /// Agents that stopped because of a limit, and what each one has used.
+    private func noteLimits(_ sessions: [Session], previous: [String: SessionState]) {
+        limitShares.note(sessions)
+        for session in sessions {
+            if session.state == .working { stopped[session.id] = nil }
+            let isOut = limits.contains { $0.agent == session.agent && $0.account == session.account && $0.used >= 0.995 && $0.resetsAt > Date() }
+            let justStopped = session.state == .idle && previous[session.id] == .working
+            if session.turn.hitLimit && session.state == .idle || (session.agent == .codex && justStopped && isOut) { stopped[session.id] = session }
+        }
+        if stopped.count > 20 { stopped = [:] }
+        refreshShares()
+    }
+
+    private func refreshShares() {
+        let shares = model.sessions.reduce(into: [String: String]()) { all, session in
+            guard let (share, limit) = limitShares.biggest(for: session) else { return }
+            let window = limit.window < 86_400 ? "\(Int((limit.window / 3600).rounded()))h" : "\(Int((limit.window / 86_400).rounded()))d"
+            all[session.id] = "\(Int((share * 100).rounded()))% of \(window)"
+        }
+        if model.shares != shares { model.shares = shares }
+    }
+
+    private func updateStuck() {
+        let found = StuckWatch.find(in: model.sessions)
+        if model.stuck != found { model.stuck = found }
+        for session in stuckWatch.news(in: model.sessions) {
+            guard filter.allows(session, level: Prefs.alerts, muted: Prefs.muted), let reason = found[session.id] else { continue }
+            Sounds.play(.warning)
+            if !model.isOpen, !isShowingCrash { peek(.stuck(session, reason), for: 6) }
+        }
+    }
+
+    private func refreshMainAgent() {
+        let agent = Prefs.mainAgent ?? usage.mostUsed() ?? .claude
+        if model.mainAgent != agent { model.mainAgent = agent }
     }
 
     func update(_ sessions: [Session]) {
         let previous = Dictionary(model.sessions.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
         model.sessions = sessions
         history.note(sessions)
+        usage.note(sessions)
+        noteFolders(sessions)
+        noteLimits(sessions, previous: previous)
+        updateStuck()
         model.canReplay = !history.all.isEmpty
         let crashed = updateCollision()
-        let news = sessions.first {
-            ($0.state == .needsYou || $0.state == .idle) && previous[$0.id] == .working
+        let news = sessions.first { session in
+            (session.state == .needsYou || session.state == .idle) && previous[session.id] == .working
+                // The request itself has its own alert, with the command in it.
+                && !(session.state == .needsYou && model.approvals.contains { $0.sessionId == session.sessionId })
+                && filter.allows(session, level: Prefs.alerts, muted: Prefs.muted)
         }
         if !model.isOpen {
-            if crashed, let collision = model.collision {
+            if crashed, Prefs.alerts != .off, let collision = model.collision {
                 peek(.crash(collision), for: 6)
             } else if let news, !isShowingCrash {
                 peek(.session(news), for: 4)
@@ -183,7 +424,7 @@ final class NotchController: NSObject {
         }
         // Sounds play whether or not the panel is open.
         if crashed {
-            Sounds.play(.warning)
+            if Prefs.alerts != .off { Sounds.play(.warning) }
         } else if let news {
             Sounds.play(news.state == .needsYou ? .needsYou(news.agent) : .finished(news.agent))
         }
@@ -194,8 +435,19 @@ final class NotchController: NSObject {
 
     func update(limits: [Limit]) {
         self.limits = limits
+        limitShares.note(limits, sessions: model.sessions)
+        refreshShares()
         refreshLanes()
         waitForResets()
+    }
+
+    private func noteFolders(_ sessions: [Session]) {
+        let folders = sessions.sorted { $0.startedAt > $1.startedAt }.compactMap(\.folder)
+        guard usage.isKept, let newest = folders.first else { return }
+        let known = Prefs.recentFolders
+        // A folder already listed keeps its place, so nothing is written on every step.
+        let fresh = folders.filter { !known.contains($0) }
+        if !fresh.isEmpty { Prefs.recentFolders = [newest] + (fresh + known).filter { $0 != newest } }
     }
 
     private func userReturned(left: Date, back: Date) {
@@ -263,42 +515,76 @@ final class NotchController: NSObject {
         }
     }
 
-    private func showMenu() {
-        let menu = NSMenu()
-        func add(_ title: String, _ action: Selector, isOn: Bool = false) {
-            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.state = isOn ? .on : .off
-        }
-        add("Sounds", #selector(toggleSounds), isOn: Sounds.isOn)
-        add("Open at Login", #selector(toggleLogin), isOn: LoginItem.isOn)
-        if let connected = model.isClaudeConnected { add("Show Claude Limits", #selector(toggleClaude), isOn: connected) }
-        switch account.status {
-        case .noSite: break
-        case .signedOut:
-            menu.addItem(.separator())
-            add("Sign In", #selector(signIn))
-        case .signedIn(let email):
-            menu.addItem(.separator())
-            menu.addItem(withTitle: "Signed in as \(email)", action: nil, keyEquivalent: "")
-            add("Sign Out", #selector(signOut))
-        }
-        menu.addItem(.separator())
-        add("Quit Perch", #selector(quit))
+    private func show(_ settings: SettingsMenu) {
         isShowingMenu = true
-        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        settings.menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         isShowingMenu = false
         closeIfOutside()
     }
 
-    @objc private func toggleSounds() {
-        Sounds.isOn.toggle()
-        Sounds.play(.finished(.claude))
+    private func showMenu() {
+        let settings = SettingsMenu()
+        settings.submenu("Limits First") {
+            let auto = usage.mostUsed() ?? .claude
+            settings.add("Most Used (\(auto.name))", isOn: Prefs.mainAgent == nil) { [weak self] in self?.setMainAgent(nil) }
+            settings.line()
+            for agent in [Agent.claude, .codex, .antigravity] {
+                settings.add(agent.name, isOn: Prefs.mainAgent == agent) { [weak self] in self?.setMainAgent(agent) }
+            }
+            settings.line()
+            settings.label("Other agents do not share their limits")
+        }
+        if let connected = model.isClaudeConnected { settings.add("Show Claude Limits", isOn: connected) { [weak self] in self?.close(); self?.onToggleClaude() } }
+        if let connected = model.isAntigravityConnected { settings.add("Show Antigravity Limits", isOn: connected) { [weak self] in self?.close(); self?.onToggleAntigravity() } }
+        if let asks = asksPerch() { settings.add("Allow or Deny from the Notch", isOn: asks) { [weak self] in self?.close(); self?.onToggleApprovals() } }
+        settings.line()
+        settings.submenu("Alerts") {
+            for level in Prefs.Alerts.allCases { settings.add(level.name, isOn: Prefs.alerts == level) { Prefs.alerts = level } }
+            settings.line()
+            settings.label("From")
+            let used = Set(model.sessions.map(\.agent)).union(Prefs.muted).union([.claude, .codex, .antigravity])
+            for agent in Agent.allCases where used.contains(agent) {
+                settings.add(agent.name, isOn: !Prefs.muted.contains(agent)) { Prefs.muted.formSymmetricDifference([agent]) }
+            }
+        }
+        settings.add("Sounds", isOn: Sounds.isOn) {
+            Sounds.isOn.toggle()
+            Sounds.play(.finished(.claude))
+        }
+        settings.add("Bird", isOn: Prefs.showsBird) { [weak self] in
+            Prefs.showsBird.toggle()
+            self?.model.showsBird = Prefs.showsBird
+        }
+        settings.add("Open with \(Shortcut.name)", isOn: Prefs.usesShortcut) { [weak self] in
+            Prefs.usesShortcut.toggle()
+            self?.shortcut.isOn = Prefs.usesShortcut
+        }
+        settings.add("Open at Login", isOn: LoginItem.isOn) { [weak self] in self?.close(); LoginItem.toggle() }
+        settings.line()
+        settings.add("Share My Day…") { [weak self] in self?.showWrap(.day) }
+        settings.add("Share My Week…") { [weak self] in self?.showWrap(.week) }
+        switch account.status {
+        case .noSite: break
+        case .signedOut:
+            settings.line()
+            settings.add("Sign In") { [weak self] in self?.signIn() }
+        case .signedIn(let email):
+            settings.line()
+            settings.label("Signed in as \(email)")
+            settings.add("Sign Out") { [weak self] in self?.close(); self?.account.signOut() }
+        }
+        settings.line()
+        settings.add("Quit Perch") { NSApp.terminate(nil) }
+        show(settings)
     }
-    @objc private func toggleLogin() { close(); LoginItem.toggle() }
-    @objc private func toggleClaude() { close(); onToggleClaude() }
+
+    private func setMainAgent(_ agent: Agent?) {
+        Prefs.mainAgent = agent
+        refreshLanes()
+    }
+
     /// The panel keeps its place, so the next step is visible when the person looks back.
-    @objc private func signIn() {
+    private func signIn() {
         model.flow = .browser
         present() // The step is shorter than the panel, so the pointer may now be outside.
         account.signIn()
@@ -325,13 +611,12 @@ final class NotchController: NSObject {
         open()
         recapEnd?.cancel()
         let end = DispatchWorkItem { [weak self] in
-            guard let self, model.isOpen, holdsOpen, !isMouseInside() else { return }
+            guard let self, model.isOpen, holdsOpen, !isMouseInside(), !panel.isKeyWindow else { return }
             close()
         }
         recapEnd = end
         DispatchQueue.main.asyncAfter(deadline: .now() + 14, execute: end)
     }
-    @objc private func signOut() { close(); account.signOut() }
 
     private func accountChanged() {
         model.account = account.status
@@ -341,8 +626,6 @@ final class NotchController: NSObject {
         _ = updateCollision()
         layoutSensor()
     }
-
-    @objc private func quit() { NSApp.terminate(nil) }
 
     private var isShowingCrash: Bool {
         if model.mode == .peek, case .crash = model.alert { true } else { false }
@@ -366,7 +649,13 @@ final class NotchController: NSObject {
         _ = updateCollision()
     }
 
-    private func refreshLanes() { model.lanes = Array(RaceLane.race(limits).prefix(NotchModel.maxLanes)) }
+    private func refreshLanes() {
+        refreshMainAgent()
+        let lanes = RaceLane.race(limits, first: model.mainAgent, count: NotchModel.maxLanes)
+        if model.lanes != lanes { model.lanes = lanes }
+        let best = BestAccount.find(in: limits)
+        if model.best != best { model.best = best }
+    }
 
     /// Wakes once for the next reset, refills that lane, and says so if it had run out.
     private func waitForResets() {
@@ -380,8 +669,14 @@ final class NotchController: NSObject {
                 self.refreshLanes()
                 self.waitForResets()
                 guard let back else { return }
+                guard Prefs.alerts != .off, !Prefs.muted.contains(back.agent) else { return }
                 Sounds.play(.limitBack)
-                if !self.model.isOpen { self.peek(.limitBack(back), for: 5) }
+                let now = Date()
+                // Another limit on the same plan may still be used up.
+                let isOut = self.limits.contains { $0.agent == back.agent && $0.account == back.account && $0.used >= 0.995 && $0.resetsAt > now }
+                let waiting = self.stopped.values.filter { $0.agent == back.agent && $0.account == back.account }.max { $0.startedAt < $1.startedAt }
+                if !self.model.isOpen { self.peek(.limitBack(back), for: waiting == nil ? 5 : 12) }
+                self.offered = isOut ? nil : waiting
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -390,7 +685,7 @@ final class NotchController: NSObject {
 
     /// Ticks only while something on screen depends on the time.
     private func updateTimer() {
-        let isNeeded = model.isOpen || model.collision != nil
+        let isNeeded = model.isOpen || model.collision != nil || model.sessions.contains { $0.state == .working && $0.lastEventAt != nil }
         if !isNeeded {
             minute?.invalidate()
             minute = nil
@@ -398,15 +693,18 @@ final class NotchController: NSObject {
             minute = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    self.refreshLanes()
+                    if self.model.isOpen { self.refreshLanes() }
+                    self.updateStuck()
                     _ = self.updateCollision()
                 }
             }
+            minute?.tolerance = 5
         }
     }
 
     func open() {
         guard !model.isOpen else { return }
+        model.card = firstCard()
         peekEnd?.cancel()
         // Closed a moment ago on another tab.
         tabReset?.cancel()
@@ -423,6 +721,9 @@ final class NotchController: NSObject {
                 return event
             },
         ].compactMap { $0 }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated { self?.handle(event) ?? false } ? nil : event
+        }
         panel.ignoresMouseEvents = false
         sensor.ignoresMouseEvents = true
         model.mode = .open
@@ -437,8 +738,22 @@ final class NotchController: NSObject {
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
     }
 
+    /// What the person most likely came for: a question first, then whatever the drop just said.
+    private func firstCard() -> Card? {
+        defer { offered = nil }
+        if let approval = model.approvals.first { return .approval(approval) }
+        if let offered { return .resume(offered) }
+        if model.mode == .peek, case .session(let shown) = model.alert, shown.state == .idle,
+           let session = model.sessions.first(where: { $0.id == shown.id }), session.state == .idle, session.turn.message != nil { return .finished(session) }
+        return nil
+    }
+
     func close() {
+        guard model.isOpen else { return cancelPending() }
         cancelPending()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        model.selectedRow = nil
         mouseMonitors.forEach(NSEvent.removeMonitor)
         mouseMonitors = []
         Pointer.shared.location = nil
@@ -454,6 +769,7 @@ final class NotchController: NSObject {
         let reset = DispatchWorkItem { [weak self] in
             self?.model.tab = .now
             self?.model.resetHeights()
+            self?.model.card = nil
         }
         tabReset?.cancel()
         tabReset = reset
@@ -462,6 +778,11 @@ final class NotchController: NSObject {
         // A finished message has been seen. Waiting for the browser has not ended yet.
         if model.flow != .browser { model.flow = nil }
         model.mode = .collapsed
+        if panel.isKeyWindow {
+            // Ordering out is the one way to hand the keyboard back to the app in use.
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+        }
         updateTimer()
         layoutSensor()
     }
@@ -524,10 +845,11 @@ final class NotchController: NSObject {
             cancelPending()
             return
         }
-        if holdsOpen { return }
+        // Typing, or using the arrow keys: the pointer has no say.
+        if holdsOpen || panel.isKeyWindow { return }
         if pending == nil {
             schedule(after: 0.2) { controller in
-                if !controller.isMouseInside() { controller.close() }
+                if !controller.isMouseInside(), !controller.panel.isKeyWindow { controller.close() }
             }
         }
     }
@@ -561,8 +883,8 @@ final class NotchController: NSObject {
         sensor.setFrame(frame, display: true)
     }
 
-    private static func makePanel() -> NSPanel {
-        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private static func makePanel() -> NotchPanel {
+        let panel = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         panel.backgroundColor = .clear

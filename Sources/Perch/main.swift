@@ -43,6 +43,16 @@ if let flag = arguments.firstIndex(of: "--sign-in-test"), arguments.count > flag
     MainActor.assumeIsolated { SignInTest.run(folder: URL(fileURLWithPath: arguments[flag + 1])) }
 }
 
+if let flag = arguments.firstIndex(of: "--answer-test"), arguments.count > flag + 2 {
+    AnswerTest.run(socket: arguments[flag + 1], answer: arguments[flag + 2] == "allow" ? .allow : .deny)
+}
+
+if let flag = arguments.firstIndex(of: "--reply-test"), arguments.count > flag + 2, let pid = pid_t(arguments[flag + 1]) {
+    let session = Session(pid: pid, agent: .claude, sessionId: "", project: "", state: .idle, startedAt: Date()), text = arguments[flag + 2]
+    Task { print(await TerminalReply.send(text, to: session)); exit(0) }
+    dispatchMain()
+}
+
 
 if let flag = arguments.firstIndex(of: "--snapshot"), arguments.count > flag + 1 {
     let folder = URL(fileURLWithPath: arguments[flag + 1])
@@ -64,6 +74,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var demo: Demo?
     private var claudeLimits: [Limit] = []
     private var codexLimits: [Limit] = []
+    private var antigravity: AntigravitySource!
+    private var antigravityLimits: [Limit] = []
+    private var antigravityReports: [AntigravitySource.Report] = []
+    private var approvals: ApprovalServer?
     private var bench: Bench?
     private var tabBench: TabBench?
 
@@ -87,12 +101,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         quitOlderCopies()
         let isTest = arguments.contains("--toggle-test")
-        controller = NotchController(account: account, defaults: isTest ? UserDefaults(suiteName: "perch.test")! : .standard)
+        controller = NotchController(account: account, defaults: isTest ? UserDefaults(suiteName: "perch.test")! : .standard,
+                                     usage: UsageLog(file: arguments.contains { $0.hasPrefix("--") && $0 != "--open" } ? nil : UsageLog.defaultFile))
         account.start()
         if arguments.contains("--demo-still") {
             controller.followsPointer = false
             controller.update(Demo.sessions(beat: 0))
-        } else if arguments.contains("--cpu-test") {
+        } else if arguments.contains("--cpu-test") || arguments.contains("--card-test") {
             // Brings its own sessions, so nothing else can change the result.
         } else if arguments.contains("--demo") || arguments.contains("--demo-away") {
             controller.loadsSkills = false
@@ -107,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if arguments.contains("--cpu-test") { CPUTest.run(controller) }
         if arguments.contains("--toggle-test") { ToggleTest.run(controller, to: URL(fileURLWithPath: arguments.last!)) }
         if arguments.contains("--away-test") { AwayTest.run(controller) }
+        if arguments.contains("--card-test") { CardTest.run(controller) }
         if arguments.contains("--hover-test") { HoverTest.run(controller) }
         if arguments.contains("--tab-stress") { TabStress.run(controller) }
         if arguments.contains("--tab-bench") {
@@ -140,6 +156,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         apps = AppAgentSource { [weak self] sessions in
             MainActor.assumeIsolated { self?.appSessions = sessions; self?.publish() }
         }
+        antigravity = AntigravitySource { [weak self] reports, limits in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                (self.antigravityReports, self.antigravityLimits) = (reports, limits)
+                self.publish()
+                self.publishLimits()
+            }
+        }
+        controller.model.isAntigravityConnected = ClaudeSetup.isAntigravityConnected
+        controller.onToggleAntigravity = { [weak self] in self?.toggleAntigravity() }
+        if ClaudeSetup.isAntigravityConnected == true { antigravity.start() }
+        controller.asksPerch = { ClaudeSetup.asksPerch }
+        controller.onToggleApprovals = { [weak self] in self?.toggleApprovals() }
+        controller.onAnswer = { [weak self] approval, answer in self?.approvals?.answer(approval.id, answer) }
+        controller.takesShortcut = true
+        if ClaudeSetup.asksPerch == true { listen() }
         claude.start()
         terminals.start()
         apps.start()
@@ -160,7 +192,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.model.isClaudeConnected = ClaudeSetup.isConnected
     }
 
-    private func publishLimits() { controller.update(limits: claudeLimits + codexLimits) }
+    private func listen() {
+        guard approvals == nil else { return }
+        approvals = ApprovalServer(onAsk: { [weak self] approval in
+            MainActor.assumeIsolated { self?.controller.asked(approval) }
+        }, onGone: { [weak self] id in
+            MainActor.assumeIsolated { self?.controller.withdrawn(id) }
+        })
+        approvals?.start()
+    }
+
+    private func toggleApprovals() {
+        let turnOn = !(ClaudeSetup.asksPerch ?? true)
+        guard !turnOn || ClaudeSetup.confirmApprovals() else { return }
+        do { try ClaudeSetup.setApprovals(turnOn) } catch { NSAlert(error: error).runModal() }
+        if ClaudeSetup.asksPerch == true { listen() } else { approvals?.stop(); approvals = nil }
+    }
+
+    private func toggleAntigravity() {
+        let connect = !(ClaudeSetup.isAntigravityConnected ?? true)
+        guard !connect || ClaudeSetup.confirmAntigravity() else { return }
+        do { try ClaudeSetup.setAntigravity(connect) } catch { NSAlert(error: error).runModal() }
+        controller.model.isAntigravityConnected = ClaudeSetup.isAntigravityConnected
+        if ClaudeSetup.isAntigravityConnected == true {
+            antigravity.start()
+        } else {
+            (antigravityReports, antigravityLimits) = ([], [])
+            publish()
+            publishLimits()
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        controller.saveUsage()
+        approvals?.stop()
+    }
+
+    private func publishLimits() { controller.update(limits: claudeLimits + codexLimits + antigravityLimits) }
 
     private func publish() {
         // Codex in a terminal is found both ways. Its terminal knows more, such as where to jump.
@@ -169,7 +237,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // The Antigravity command, which only its terminal can place.
                 && !(app.agent == .antigravity && app.pid == 0)
         }
-        controller.update((claudeSessions + AppAgentSource.fill(terminalSessions, from: appSessions) + others).sorted(by: Session.inDisplayOrder))
+        let inTerminals = AntigravitySource.fill(AppAgentSource.fill(terminalSessions, from: appSessions), from: antigravityReports)
+        controller.update((claudeSessions + inTerminals + others).sorted(by: Session.inDisplayOrder))
     }
 }
 

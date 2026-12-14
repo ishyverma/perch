@@ -16,6 +16,10 @@ struct NotchActions {
     var endFlow: () -> Void = {}
     var shareFromWelcome: () -> Void = {}
     var revealSkill: (Skill) -> Void = { _ in }
+    var showFinished: (Session) -> Void = { _ in }
+    var startBest: () -> Void = {}
+    var connectAntigravity: () -> Void = {}
+    var card = CardActions()
 }
 
 struct NotchView: View {
@@ -100,6 +104,16 @@ struct NotchView: View {
                 Text(limit.name).font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 8)
                 Text("Full again").font(.system(size: 12, weight: .medium)).foregroundStyle(.green)
+            case .approval(let approval):
+                Logo(agent: .claude, size: 20)
+                Text(approval.project).font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 8)
+                Text("Allow or deny").font(.system(size: 12, weight: .medium)).foregroundStyle(.orange).layoutPriority(1)
+            case .stuck(let session, let reason):
+                Logo(agent: session.agent, size: 20)
+                Text(session.project).font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 8)
+                Text(session.turn.isLooping ? "Keeps failing" : reason).font(.system(size: 12, weight: .medium)).foregroundStyle(.orange).layoutPriority(1)
             }
         }
         .lineLimit(1)
@@ -139,6 +153,9 @@ struct NotchView: View {
         }
         .padding(.trailing, 12)
         .frame(width: model.notch.width, height: NotchModel.lipHeight - 4, alignment: .trailing)
+        .overlay {
+            if model.showsBird { BirdView(mood: model.birdMood, isMoving: model.showsLip && !model.isOpen && !reduceMotion).accessibilityHidden(true) }
+        }
         .offset(y: model.notch.height)
         .opacity(model.showsLip && !model.isOpen ? 1 : 0)
         .animation(motion(Motion.content(showing: !model.isOpen)), value: model.isOpen)
@@ -149,7 +166,10 @@ struct NotchView: View {
 
     private var panel: some View {
         ZStack(alignment: .top) {
-            if let flow = model.flow {
+            if let card = model.card {
+                CardView(card: card, waiting: max(0, model.approvals.count - 1), note: model.cardNote, actions: actions.card, select: actions.select) { model.cardHeight = $0 }
+                    .transition(.opacity)
+            } else if let flow = model.flow {
                 FlowView(flow: flow, actions: actions) { model.flowHeight = $0 }.transition(.opacity)
             } else if model.showsRecap, let recap = model.recap {
                 RecapView(recap: recap, isPlaying: model.isSettled, onSelect: actions.select, onBack: actions.endRecap)
@@ -159,6 +179,7 @@ struct NotchView: View {
             }
         }
         .animation(motion(Motion.content(showing: true)), value: model.showsRecap)
+        .animation(motion(Motion.content(showing: true)), value: model.card == nil)
         .animation(motion(Motion.content(showing: true)), value: model.flow)
         .frame(width: NotchModel.openWidth)
         .padding(.top, model.notch.height)
@@ -235,12 +256,14 @@ private struct NowPage: View {
                     .frame(height: NotchModel.rowHeight, alignment: .top)
             } else {
                 SessionList(sessions: model.rows, isOpen: model.isOpen && model.tab == .now, isSettled: model.isSettled,
-                            selectedRow: model.selectedRow, onSelect: actions.select)
+                            selectedRow: model.selectedRow, stuck: model.stuck, shares: model.shares,
+                            onSelect: actions.select, onDetails: actions.showFinished)
             }
             if !model.lanes.isEmpty {
                 RaceView(lanes: model.lanes, isOpen: model.isOpen).frame(height: model.raceHeight)
             }
-            if model.showsPrompt { prompt.frame(height: NotchModel.promptHeight) }
+            if let wanted = model.prompt { prompt(wanted).frame(height: NotchModel.promptHeight) }
+            if let best = model.best { start(best).frame(height: NotchModel.bestHeight) }
             footer.frame(height: NotchModel.footerHeight)
         }
     }
@@ -253,16 +276,30 @@ private struct NowPage: View {
         .buttonStyle(PressStyle())
     }
 
-    private var prompt: some View {
+    /// Where to start the next session: the account with the most room.
+    private func start(_ best: BestAccount) -> some View {
         HStack {
-            if model.isClaudeConnected == true {
-                Text("Claude limits appear after its next reply")
-            } else {
-                Text("See how much Claude you have left")
+            Text("Most room: \(best.name), \(best.left)% left").lineLimit(1).monospacedDigit()
+            Spacer()
+            pill("Start here", action: actions.startBest)
+        }
+        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.85))
+        .padding(.horizontal, NotchModel.margin)
+    }
+
+    private func prompt(_ prompt: NotchModel.Prompt) -> some View {
+        HStack {
+            switch prompt {
+            case .connect(let agent):
+                Text("See how much \(agent.name) you have left")
                 Spacer()
-                pill("Connect", action: actions.toggleClaude)
+                pill("Connect", action: agent == .claude ? actions.toggleClaude : actions.connectAntigravity)
+            case .waiting(let agent): Text("\(agent.name) limits appear after its next reply")
+            case .needsCommand: Text("Antigravity limits need its agy command")
+            case .none(let agent): Text("\(agent.name) does not share its limits")
             }
         }
+        .lineLimit(1)
         .font(.system(size: 12)).foregroundStyle(.white.opacity(0.75))
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, NotchModel.margin)
@@ -340,8 +377,9 @@ private struct Logos: View {
         }
         .animation(motion(Motion.swap), value: model.sessions.map(\.id))
         // The replay and the sign-in steps draw their own.
-        .opacity(model.isOpen && (model.showsRecap || model.flow != nil) ? 0 : 1)
+        .opacity(model.isOpen && (model.showsRecap || model.flow != nil || model.card != nil) ? 0 : 1)
         .animation(motion(Motion.content(showing: true)), value: model.flow)
+        .animation(motion(Motion.content(showing: true)), value: model.card == nil)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -354,19 +392,31 @@ private struct SessionList: View {
     let isOpen: Bool
     let isSettled: Bool
     let selectedRow: Int?
+    let stuck: [String: String]
+    let shares: [String: String]
     let onSelect: (Session) -> Void
+    let onDetails: (Session) -> Void
 
     var body: some View {
         HighlightRows(count: sessions.count, rowHeight: NotchModel.rowHeight, isOpen: isOpen, selectedRow: selectedRow,
                       tint: { index in session(index)?.agent.tint ?? .white }) {
             VStack(spacing: 0) {
                 ForEach(sessions) { session in
-                    Button { onSelect(session) } label: { SessionRow(session: session, isOpen: isOpen, isSettled: isSettled) }
-                        .buttonStyle(RowStyle())
+                    Button { onSelect(session) } label: {
+                        SessionRow(session: session, isOpen: isOpen, isSettled: isSettled, stuck: stuck[session.id], share: shares[session.id])
+                    }
+                    .buttonStyle(RowStyle())
+                    .overlay(alignment: .trailing) {
+                        // The check mark of a finished agent opens what it did.
+                        if session.state == .idle, session.turn.message != nil {
+                            Button { onDetails(session) } label: { Color.clear.frame(width: 46, height: NotchModel.rowHeight).contentShape(Rectangle()) }
+                                .buttonStyle(.plain).help("See what it did").accessibilityLabel("What \(session.project) did")
+                        }
+                    }
                 }
             }
         } bright: { index in
-            if let session = session(index) { RowText(session: session, isOpen: isOpen, isActive: true) }
+            if let session = session(index) { RowText(session: session, isOpen: isOpen, isActive: true, stuck: stuck[session.id], share: shares[session.id]) }
         }
     }
 
@@ -380,13 +430,15 @@ private struct SessionRow: View {
     let session: Session
     let isOpen: Bool
     let isSettled: Bool
+    let stuck: String?
+    let share: String?
 
     var body: some View {
-        RowText(session: session, isOpen: isOpen, isActive: false)
+        RowText(session: session, isOpen: isOpen, isActive: false, stuck: stuck, share: share)
             .overlay(alignment: .trailing) { status.frame(width: 22).padding(.trailing, NotchModel.margin) }
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(session.agent.name), \(session.project), \(session.stepText)")
+            .accessibilityLabel("\(session.agent.name), \(session.project), \(stuck ?? session.stepText)")
             .help("Go to this session's app")
     }
 
@@ -398,7 +450,7 @@ private struct SessionRow: View {
             case .needsYou:
                 Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).transition(.swapIcon)
             case .idle:
-                Image(systemName: "checkmark").foregroundStyle(.green).transition(.swapIcon)
+                Image(systemName: session.turn.message == nil ? "checkmark" : "text.badge.checkmark").foregroundStyle(.green).transition(.swapIcon)
             case .running, .open:
                 Circle().fill(.white.opacity(0.5)).frame(width: 6, height: 6).transition(.swapIcon)
             }
@@ -413,22 +465,25 @@ private struct RowText: View {
     let session: Session
     let isOpen: Bool
     let isActive: Bool
+    let stuck: String?
+    /// About how much of a limit it used.
+    let share: String?
 
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(session.project).font(.system(size: 13, weight: .semibold))
-                Text(session.stepText).font(.system(size: 11.5))
-                    .foregroundStyle(session.state == .needsYou ? Color.orange : quiet)
-                    .id(session.stepText)
+                Text(step).font(.system(size: 11.5))
+                    .foregroundStyle(session.state == .needsYou || stuck != nil ? Color.orange : quiet)
+                    .id(step)
                     .transition(.swapText)
             }
-            .animation(isOpen ? Motion.swap : nil, value: session.stepText)
+            .animation(isOpen ? Motion.swap : nil, value: step)
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 1) {
                 Text(detail).foregroundStyle(isActive ? .white : .white.opacity(0.85))
                 if let tokens = session.activity.contextTokens {
-                    Text("\(tokens / 1000)k tokens in context").monospacedDigit()
+                    Text(share.map { "About \($0), \(tokens / 1000)k context" } ?? "\(tokens / 1000)k tokens in context").monospacedDigit()
                         .contentTransition(.numericText()).foregroundStyle(quiet)
                 }
             }
@@ -441,6 +496,7 @@ private struct RowText: View {
         .frame(height: NotchModel.rowHeight)
     }
 
+    private var step: String { stuck ?? session.stepText }
     private var quiet: Color { .white.opacity(isActive ? 0.95 : 0.72) }
 
     private var detail: String {

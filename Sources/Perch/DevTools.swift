@@ -106,6 +106,23 @@ final class Demo {
         ("write-tests", "Add tests for behavior, not for lines", .codex, "spool"),
     ].map { Skill(name: $0.0, detail: $0.1, agent: $0.2, source: $0.3, file: URL(fileURLWithPath: "/demo/\($0.0)/SKILL.md")) }
 
+    /// A finished agent with something to show for it.
+    static func finished() -> Session {
+        var session = sessions(beat: 0).first { $0.project == "perch" }!
+        session.turn.message = "The retry logic now backs off, and gives up after **5 tries**. I also moved the timeout into `config.ts`, so you can change it without touching the client."
+        for (file, change) in [("client.ts", (42, 18)), ("config.ts", (6, 0)), ("client.test.ts", (36, 2))] { session.turn.edited(file, change) }
+        session.turn.ran("npm test", worked: true)
+        return session
+    }
+
+    static func approval(_ tool: String, _ input: String) -> Approval {
+        Approval(Data(#"{"session_id":"1","cwd":"/demo/recall","tool_name":"\#(tool)","tool_input":\#(input)}"#.utf8))!
+    }
+
+    static func wrap() -> Wrap {
+        Wrap(span: .day, usage: .init(agents: ["claude": 15_300, "codex": 6_200, "gemini": 1_900], projects: ["recall": 12_000], files: 64, finished: 11), showsProject: true)
+    }
+
     static func limits(now: Date = Date()) -> [Limit] {
         func make(_ agent: Agent, _ account: String?, _ hours: Double, used: Double, elapsed: Double, age: Double = 0) -> Limit {
             Limit(agent: agent, account: account, window: hours * 3600, used: used,
@@ -120,10 +137,56 @@ final class Demo {
 /// windows without screen recording permission.
 @MainActor
 enum Snapshot {
+    /// Each card, and the closed notch with the bird in each mood.
+    private static func writeCards(to folder: URL, at screenY: CGFloat) {
+        func picture(_ name: String, isOpen: Bool = true, _ prepare: (NotchModel) -> Void) {
+            let model = NotchModel()
+            model.sessions = Demo.sessions(beat: 0)
+            let window = NSPanel(contentRect: NSRect(origin: CGPoint(x: 40, y: screenY), size: NotchModel.canvas),
+                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            window.contentView = NSHostingView(rootView: NotchView(model: model, actions: NotchActions()).background(Color(white: 0.55)))
+            window.orderFrontRegardless()
+            prepare(model)
+            run(0.3)
+            if isOpen { model.mode = .open }
+            run(1.2)
+            save(window, to: folder.appendingPathComponent("\(name).png"))
+            window.orderOut(nil)
+        }
+        let command = Demo.approval("Bash", #"{"command":"git push origin main --force-with-lease","description":"Push the rebased branch"}"#)
+        let edit = Demo.approval("Edit", #"{"file_path":"/demo/recall/auth.ts","old_string":"const ttl = 60\nreturn ttl","new_string":"const ttl = 15 * 60\nreturn ttl"}"#)
+        picture("approval") { $0.approvals = [command, edit]; $0.card = .approval(command) }
+        picture("approval-edit") { $0.approvals = [edit]; $0.card = .approval(edit) }
+        picture("finished") { $0.card = .finished(Demo.finished()) }
+        picture("resume") { $0.card = .resume(Demo.finished()) }
+        picture("wrap") { $0.card = .wrap(Demo.wrap()) }
+        picture("full") { model in
+            let finished = Demo.finished()
+            model.sessions = model.sessions.map { $0.id == finished.id ? finished : $0 }
+            model.lanes = RaceLane.race(Demo.limits(), first: .codex, count: 4)
+            model.best = BestAccount(agent: .claude, account: "Ultra", left: 88)
+            model.shares = [model.sessions[0].id: "40% of 5h"]
+            model.stuck = [model.sessions[1].id: "Failed 3 times in a row"]
+        }
+        picture("no-antigravity") { $0.mainAgent = .antigravity; $0.lanes = Array(RaceLane.race(Demo.limits()).prefix(2)) }
+        for (name, count, isLow) in [("bird-working", 5, false), ("bird-panic", 5, true), ("bird-asleep", 1, false)] {
+            picture(name, isOpen: false) { model in
+                model.showsBird = true
+                if count == 1 { model.sessions = [Demo.finished()] }
+                if isLow { model.lanes = RaceLane.race(Demo.limits()); model.mainAgent = .codex }
+            }
+        }
+        picture("peek-approval", isOpen: false) { $0.alert = .approval(command); $0.mode = .peek }
+        picture("peek-stuck", isOpen: false) { $0.alert = .stuck($0.sessions[0], "Quiet for 12 min"); $0.mode = .peek }
+        try? WrapPicture.png(Demo.wrap())?.write(to: folder.appendingPathComponent("wrap-shared.png"))
+    }
+
     static func write(to folder: URL) {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let screenY = (NSScreen.main?.frame.midY ?? 400) - NotchModel.canvas.height / 2
+        writeCards(to: folder, at: screenY)
+        if arguments.contains("--cards") { return }
         for (name, mode, beat, count) in [("collapsed", NotchModel.Mode.collapsed, 0, 5), ("peek", .peek, 2, 5), ("crash", .peek, 1, 5),
                                           ("open", .open, 2, 5), ("recap", .open, 0, 5), ("empty", .open, 0, 0)] {
             let model = NotchModel()
@@ -228,6 +291,91 @@ enum HoverTest {
             try? await Task.sleep(for: .milliseconds(400))
             check("closes outside", !model.isOpen)
             CGWarpMouseCursorPosition(home)
+            NSApp.terminate(nil)
+        }
+    }
+}
+
+/// Answers the first permission request that reaches a socket. With `--settings`, a real
+/// Claude session can be pointed at it without touching anyone's own settings.
+enum AnswerTest {
+    nonisolated(unsafe) private static var server: ApprovalServer!
+    static func run(socket: String, answer: Approval.Answer) -> Never {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        server = ApprovalServer(path: socket, onAsk: { approval in
+            print("\(approval.title) [\(approval.project)] \(approval.detail)")
+            server.answer(approval.id, answer)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { exit(0) }
+        }, onGone: { _ in print("gone") })
+        server.start()
+        dispatchMain()
+    }
+}
+
+/// Goes through the cards and the keyboard with made-up agents. Leave the mouse and keyboard alone.
+@MainActor
+enum CardTest {
+    static func run(_ controller: NotchController) {
+        let model = controller.model
+        func check(_ name: String, _ isRight: Bool) { print("\(isRight ? "ok  " : "FAIL") \(name)") }
+        func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) async {
+            guard let window = NSApp.windows.first(where: \.isKeyWindow) else { return }
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)
+                if let event { NSApp.postEvent(event, atStart: false) }
+            }
+            await wait(0.2)
+        }
+        controller.followsPointer = false
+        var answers: [String] = []
+        // Someone using the Mac meanwhile takes the keyboard back, which closes the panel as it should.
+        NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                let type = NSApp.currentEvent.map { "\($0.type.rawValue)" } ?? "none"
+                print("     keyboard left: open \(controller.model.isOpen), front \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "nothing"), event \(type)")
+            }
+        }
+        controller.onAnswer = { approval, answer in answers.append("\(approval.detail) \(answer)") }
+        var agents = Demo.sessions(beat: 0)
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        Task {
+            await wait(1)
+            controller.update(agents)
+            let one = Demo.approval("Bash", #"{"command":"one"}"#), two = Demo.approval("Bash", #"{"command":"two"}"#), three = Demo.approval("Bash", #"{"command":"three"}"#)
+            [one, two, three].forEach(controller.asked)
+            check("a request drops from the notch", model.mode == .peek && model.alert == .approval(three))
+            controller.toggleFromKeyboard(); await wait(0.5)
+            check("opens on the oldest request", model.card == .approval(one))
+            check("has the keyboard, and \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "nothing") is still in front",
+                  NSApp.windows.contains(where: \.isKeyWindow) && NSWorkspace.shared.frontmostApplication?.processIdentifier == front)
+            await key(36)
+            check("Return alone allows nothing", answers.isEmpty)
+            await key(36, .command)
+            check("Command-Return allows, and the next one shows", answers == ["one allow"] && model.card == .approval(two))
+            controller.withdrawn(two.id); await wait(0.2)
+            check("one answered in the terminal goes away", model.card == .approval(three) && model.approvals.count == 1)
+            await key(51, .command); await wait(0.5)
+            check("Command-Delete denies, and the panel closes", answers.last == "three deny" && !model.isOpen)
+            check("the keyboard is given back", !NSApp.windows.contains(where: \.isKeyWindow))
+
+            let done = Demo.finished(), index = agents.firstIndex { $0.id == done.id }!
+            agents[index] = done; agents[index].state = .working; controller.update(agents)
+            agents[index] = done; controller.update(agents); await wait(0.2)
+            controller.open(); await wait(0.5)
+            if model.card != .finished(done) { print("     card \(String(describing: model.card).prefix(300)), alert \(String(describing: model.alert).prefix(120)), open \(model.isOpen)") }
+            check("opening on a finish shows what was done", model.card == .finished(done))
+            controller.close(); await wait(0.6)
+            controller.toggleFromKeyboard(); await wait(0.4)
+            check("starts on the first agent", model.card == nil && model.selectedRow == 0)
+            for _ in 0..<9 { await key(125) }
+            check("the arrows stop at the last one: \(model.selectedRow.map(String.init) ?? "none") of \(model.rows.count), key \(NSApp.windows.contains(where: \.isKeyWindow)), card \(model.card != nil), tab \(model.tab)", model.selectedRow == model.rows.count - 1)
+            let last = model.rows.last!
+            await key(124)
+            check("the right arrow shows what it did", last.turn.message == nil || model.card == .finished(last))
+            await key(53); await key(53); await wait(0.4)
+            check("Escape closes", !model.isOpen && model.selectedRow == nil)
             NSApp.terminate(nil)
         }
     }
