@@ -117,4 +117,10 @@ struct RaceLane: Identifiable, Equatable {
             .map { RaceLane($0, now: now) }
             .sorted { ($0.urgency, $0.id) < ($1.urgency, $1.id) }
     }
+
+    /// The main agent's lanes first, then the rest by how soon they run out.
+    static func race(_ limits: [Limit], first main: Agent, count: Int, now: Date = Date()) -> [RaceLane] {
+        let all = race(limits, now: now)
+        return Array((all.filter { $0.limit.agent == main } + all.filter { $0.limit.agent != main }).prefix(count))
+    }
 }
