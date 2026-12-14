@@ -17,6 +17,10 @@ final class AppAgentSource: @unchecked Sendable {
     /// Logs quiet for longer than this are past work, not a session.
     private static let recent: TimeInterval = 30 * 60
     private static let workingGap: TimeInterval = 12
+    /// Cursor and Antigravity never say they are done. They also go quiet between steps, while
+    /// they think or wait for a command, so a short silence must not count as finished.
+    private static let guessGap: TimeInterval = 60
+    private static func gap(for agent: Agent) -> TimeInterval { agent == .codex ? workingGap : guessGap }
     private static let cursor = "com.todesktop.230313mzl4w4u92"
     /// Apps shown as open while no agent in them is at work.
     private static let apps: [(id: String, agent: Agent, name: String)] = [
@@ -98,7 +102,7 @@ final class AppAgentSource: @unchecked Sendable {
               let changed = values.contentModificationDate, Date().timeIntervalSince(changed) < Self.recent else { return }
         let chat = kind == .antigravity ? antigravityChat(file) : file
         var log = logs[chat] ?? Log(changedAt: changed, codex: kind == .codex ? CodexLog(url: file) : nil, startedAt: values.creationDate ?? changed, burst: changed, agent: kind)
-        if changed.timeIntervalSince(log.changedAt) > Self.workingGap { log.burst = changed }
+        if changed.timeIntervalSince(log.changedAt) > Self.gap(for: kind) { log.burst = changed }
         log.changedAt = max(changed, log.changedAt)
         log.codex?.update(folder: nil)
         logs[chat] = log
@@ -128,7 +132,7 @@ final class AppAgentSource: @unchecked Sendable {
         guard let chat = chats.max(by: { $0.startedAt < $1.startedAt }), terminals.filter({ $0.agent == .antigravity }).count == 1 else { return terminals }
         return terminals.map { session in
             var session = session
-            if session.agent == .antigravity { session.state = chats.contains { $0.state == .working } ? .working : chat.state }
+            if session.agent == .antigravity { session.isGuess = true; session.state = chats.contains { $0.state == .working } ? .working : chat.state }
             return session
         }
     }
@@ -136,7 +140,7 @@ final class AppAgentSource: @unchecked Sendable {
     func sessions(now: Date = Date()) -> [Session] {
         logs = logs.filter { now.timeIntervalSince($0.value.changedAt) < Self.recent }
         var found = logs.compactMap { file, log -> Session? in
-            let isGrowing = now.timeIntervalSince(log.changedAt) < Self.workingGap
+            let isGrowing = now.timeIntervalSince(log.changedAt) < Self.gap(for: log.agent)
             if let codex = log.codex {
                 let folder = codex.folder
                 var session = Session(pid: apps.first { $0.key.hasPrefix("com.openai.") }?.value ?? 0, agent: .codex, sessionId: file.lastPathComponent,
@@ -155,11 +159,11 @@ final class AppAgentSource: @unchecked Sendable {
                 let isWorking = isGrowing && log.changedAt.timeIntervalSince(log.burst) >= 3
                 guard isCommand || app != nil, isWorking || log.changedAt.timeIntervalSince(log.burst) >= 3 else { return nil }
                 return Session(pid: isCommand ? 0 : app.flatMap { apps[$0.id] } ?? 0, agent: .antigravity, sessionId: file.lastPathComponent,
-                               project: app?.name ?? "Antigravity", state: isWorking ? .working : .idle, startedAt: log.startedAt)
+                               project: app?.name ?? "Antigravity", state: isWorking ? .working : .idle, startedAt: log.startedAt, isGuess: true)
             }
             guard let pid = apps[Self.cursor] else { return nil }
             return Session(pid: pid, agent: .cursor, sessionId: file.lastPathComponent, project: cursorProject(file),
-                           state: isGrowing ? .working : .idle, startedAt: log.startedAt)
+                           state: isGrowing ? .working : .idle, startedAt: log.startedAt, isGuess: true)
         }
         // Open, but with no chat going on.
         for app in Self.apps {

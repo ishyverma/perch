@@ -45,6 +45,8 @@ struct Session: Identifiable, Equatable {
     var mac: String?
     var activity = Activity()
     var edits = Edits()
+    /// Its state is worked out from files changing, not reported, so "finished" is only likely.
+    var isGuess = false
 
     /// One app can hold several sessions, so the process alone is not enough.
     var id: String { "\(agent.rawValue)-\(pid)-\(sessionId)" }
