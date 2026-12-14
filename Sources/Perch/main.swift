@@ -107,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if arguments.contains("--demo-still") {
             controller.followsPointer = false
             controller.update(Demo.sessions(beat: 0))
-        } else if arguments.contains("--cpu-test") || arguments.contains("--card-test") {
+        } else if arguments.contains("--cpu-test") || arguments.contains("--card-test") || arguments.contains("--bird-demo") {
             // Brings its own sessions, so nothing else can change the result.
         } else if arguments.contains("--demo") || arguments.contains("--demo-away") {
             controller.loadsSkills = false
@@ -122,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if arguments.contains("--cpu-test") { CPUTest.run(controller) }
         if arguments.contains("--toggle-test") { ToggleTest.run(controller, to: URL(fileURLWithPath: arguments.last!)) }
         if arguments.contains("--away-test") { AwayTest.run(controller) }
+        if arguments.contains("--bird-demo") { BirdDemo.run(controller) }
         if arguments.contains("--card-test") { CardTest.run(controller) }
         if arguments.contains("--hover-test") { HoverTest.run(controller) }
         if arguments.contains("--tab-stress") { TabStress.run(controller) }

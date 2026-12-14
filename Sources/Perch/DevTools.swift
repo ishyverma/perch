@@ -312,6 +312,26 @@ enum AnswerTest {
     }
 }
 
+/// The bird in the real notch: six seconds of each mood, for two minutes. No alerts or sounds.
+@MainActor
+enum BirdDemo {
+    static func run(_ controller: NotchController) {
+        let model = controller.model
+        Task {
+            model.showsBird = true
+            for turn in 0..<20 {
+                let mood = turn % 3
+                var agents = Demo.sessions(beat: 0)
+                if mood == 1 { for index in agents.indices { agents[index].state = .idle } }
+                model.lanes = mood == 2 ? [RaceLane(Limit(agent: .claude, account: nil, window: 18_000, used: 0.95, resetsAt: Date().addingTimeInterval(6_000), observedAt: Date()))] : []
+                model.sessions = agents
+                try? await Task.sleep(for: .seconds(6))
+            }
+            NSApp.terminate(nil)
+        }
+    }
+}
+
 /// Goes through the cards and the keyboard with made-up agents. Leave the mouse and keyboard alone.
 @MainActor
 enum CardTest {
