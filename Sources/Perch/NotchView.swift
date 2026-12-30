@@ -22,7 +22,7 @@ struct NotchActions {
     var sendDraft: () -> Void = {}
     var chooseTarget: () -> Void = {}
     var stopTarget: () -> Void = {}
-    var retryCodex: () -> Void = {}
+    var retryLimits: (Agent) -> Void = { _ in }
     var card = CardActions()
 }
 
@@ -311,7 +311,7 @@ private struct NowPage: View {
             case .failed(let agent):
                 Text("\(agent.name) did not answer. Is it signed in?")
                 Spacer()
-                pill("Try again", action: actions.retryCodex)
+                pill("Try again") { actions.retryLimits(agent) }
             }
         }
         .lineLimit(1)

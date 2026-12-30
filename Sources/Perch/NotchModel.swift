@@ -60,8 +60,8 @@ final class NotchModel: ObservableObject {
     @Published var queued: [String: [String]] = [:]
     /// Where a new agent can be started, newest first.
     @Published var folders: [String] = []
-    /// Why Codex's limits are missing. Nil until it has been asked.
-    @Published var codexAnswer: CodexLimits.Answer?
+    /// What each agent said when asked for its limits. Nothing until it has answered.
+    @Published var answers: [Agent: LimitAsker.Answer] = [:]
     /// The latest replay, and whether the open panel is showing it.
     @Published var recap: Recap?
     @Published var showsRecap = false
@@ -96,7 +96,7 @@ final class NotchModel: ObservableObject {
     /// False on displays without one, where Perch draws its own and hides it when nothing is running.
     @Published var hasNotch = true
 
-    static let canvas = CGSize(width: 520, height: 730)
+    static let canvas = CGSize(width: 520, height: 760)
     static let openWidth: CGFloat = 400
     static let rowHeight: CGFloat = 46
     static let headerHeight: CGFloat = 36
@@ -105,7 +105,7 @@ final class NotchModel: ObservableObject {
     static let maxRows = 6
     static let bannerHeight: CGFloat = 50
     static let laneHeight: CGFloat = 38
-    static let maxLanes = 4
+    static let maxLanes = 5
     static let bestHeight: CGFloat = 36
     static let composerHeight: CGFloat = 46
     static let promptHeight: CGFloat = 34
@@ -189,18 +189,25 @@ final class NotchModel: ObservableObject {
     /// Says why the main agent's limits are missing, and what to do about it.
     enum Prompt: Equatable { case connect(Agent), waiting(Agent), needsCommand, none(Agent), asking(Agent), noLimits(Agent), failed(Agent) }
     var prompt: Prompt? {
-        guard !lanes.contains(where: { $0.limit.agent == mainAgent }) else { return nil }
-        switch mainAgent {
-        case .claude: return isClaudeConnected.map { $0 ? .waiting(.claude) : .connect(.claude) }
-        case .codex:
-            switch codexAnswer {
-            case nil: return .asking(.codex)
-            case .unlimited: return .noLimits(.codex)
-            case .failed: return .failed(.codex)
-            case .limits, .absent: return .waiting(.codex)
+        if !hasLanes(mainAgent) {
+            switch mainAgent {
+            case .claude: return isClaudeConnected.map { $0 ? missing(.claude) : .connect(.claude) }
+            case .codex: return missing(.codex)
+            case .antigravity: return isAntigravityConnected.map { $0 ? missing(.antigravity) : .connect(.antigravity) } ?? .needsCommand
+            default: return Prompt.none(mainAgent)
             }
-        case .antigravity: return isAntigravityConnected.map { $0 ? .waiting(.antigravity) : .connect(.antigravity) } ?? .needsCommand
-        default: return Prompt.none(mainAgent)
+        }
+        // Turned on by hand, so it should not stay away without a word.
+        if isAntigravityConnected == true, !hasLanes(.antigravity), answers[.antigravity] != .unlimited { return missing(.antigravity) }
+        return nil
+    }
+    private func hasLanes(_ agent: Agent) -> Bool { lanes.contains { $0.limit.agent == agent } }
+    private func missing(_ agent: Agent) -> Prompt {
+        switch answers[agent] {
+        case nil: .asking(agent)
+        case .unlimited: .noLimits(agent)
+        case .failed: .failed(agent)
+        case .limits, .absent: .waiting(agent)
         }
     }
     var showsPrompt: Bool { prompt != nil }

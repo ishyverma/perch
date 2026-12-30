@@ -164,7 +164,7 @@ enum Snapshot {
         picture("full") { model in
             let finished = Demo.finished()
             model.sessions = model.sessions.map { $0.id == finished.id ? finished : $0 }
-            model.lanes = RaceLane.race(Demo.limits(), first: .codex, count: 4)
+            model.lanes = RaceLane.race(Demo.limits(), first: .codex, count: NotchModel.maxLanes)
             model.best = BestAccount(agent: .claude, account: "Ultra", left: 88)
             model.shares = [model.sessions[0].id: "40% of 5h"]
             model.stuck = [model.sessions[1].id: "Failed 3 times in a row"]

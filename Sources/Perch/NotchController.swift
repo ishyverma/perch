@@ -71,8 +71,10 @@ final class NotchController: NSObject {
     /// Never seen. Takes the keyboard from the panel for a moment, to give it back.
     private let keyHolder = NotchController.makePanel()
     private(set) lazy var messenger = Messenger(model: model)
-    /// Asks Codex for its limits again.
-    var onAskCodex: (_ olderThan: TimeInterval) -> Void = { _ in }
+    /// Asks an agent, or all of them, for its limits again.
+    var onAskLimits: (_ agent: Agent?, _ olderThan: TimeInterval) -> Void = { _, _ in }
+    /// How old a figure may get while someone is looking at it.
+    private static let freshness: TimeInterval = 2 * 60
     private lazy var shortcut = Shortcut { [weak self] in self?.toggleFromKeyboard() }
     /// Set by the app, which owns the connection to Claude.
     var onAnswer: (Approval, Approval.Answer) -> Void = { _, _ in }
@@ -214,7 +216,7 @@ final class NotchController: NSObject {
         actions.sendDraft = { [weak self] in self?.messenger.sendDraft() }
         actions.chooseTarget = { [weak self] in self?.chooseTarget() }
         actions.stopTarget = { [weak self] in if let self, let session = model.aimed { messenger.stop(session) } }
-        actions.retryCodex = { [weak self] in self?.model.codexAnswer = nil; self?.onAskCodex(0) }
+        actions.retryLimits = { [weak self] agent in self?.model.answers[agent] = nil; self?.onAskLimits(agent, 0) }
         actions.card = makeCardActions()
         return actions
     }
@@ -504,7 +506,8 @@ final class NotchController: NSObject {
 
     func update(_ sessions: [Session]) {
         let previous = Dictionary(model.sessions.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
-        model.sessions = sessions
+        // Every change redraws the panel, so nothing is set that has not changed.
+        if model.sessions != sessions { model.sessions = sessions }
         history.note(sessions)
         usage.note(sessions)
         noteFolders(sessions)
@@ -512,8 +515,9 @@ final class NotchController: NSObject {
         updateStuck()
         messenger.update(sessions, previous: previous)
         awake.isOn = Prefs.keepsAwake && model.working > 0
-        if sessions.contains(where: { $0.agent == .codex && $0.state == .idle && previous[$0.id] == .working }) { onAskCodex(60) }
-        model.canReplay = !history.all.isEmpty
+        for agent in Set(sessions.filter { $0.state == .idle && previous[$0.id] == .working }.map(\.agent)) { onAskLimits(agent, 60) }
+        let canReplay = !history.all.isEmpty
+        if model.canReplay != canReplay { model.canReplay = canReplay }
         let crashed = updateCollision()
         let news = sessions.first { session in
             (session.state == .needsYou || session.state == .idle) && previous[session.id] == .working
@@ -535,11 +539,12 @@ final class NotchController: NSObject {
             Sounds.play(news.state == .needsYou ? .needsYou(news.agent) : .finished(news.agent))
         }
         if model.mode == .peek, case .session(let shown) = model.alert,
-           let current = sessions.first(where: { $0.id == shown.id }) { model.alert = .session(current) }
+           let current = sessions.first(where: { $0.id == shown.id }), current != shown { model.alert = .session(current) }
         layoutSensor()
     }
 
     func update(limits: [Limit]) {
+        guard limits != self.limits else { return }
         self.limits = limits
         limitShares.note(limits, sessions: model.sessions)
         refreshShares()
@@ -549,18 +554,23 @@ final class NotchController: NSObject {
 
     private func noteFolders(_ sessions: [Session]) {
         let folders = sessions.sorted { $0.startedAt > $1.startedAt }.compactMap(\.folder)
-        guard usage.isKept else { return }
-        defer { refreshFolders() }
-        guard let newest = folders.first else { return }
+        guard usage.isKept, let newest = folders.first else { return }
         let known = Prefs.recentFolders
         // A folder already listed keeps its place, so nothing is written on every step.
         let fresh = folders.filter { !known.contains($0) }
-        if !fresh.isEmpty { Prefs.recentFolders = [newest] + (fresh + known).filter { $0 != newest } }
+        guard !fresh.isEmpty else { return }
+        Prefs.recentFolders = [newest] + (fresh + known).filter { $0 != newest }
+        refreshFolders()
     }
 
-    private func refreshFolders() {
-        let folders = Prefs.recentFolders.filter(FileManager.default.fileExists(atPath:))
-        if model.folders != folders { model.folders = folders }
+    func refreshFolders() {
+        guard usage.isKept else { return }
+        // Off the main thread: one on a sleeping or disconnected drive can take seconds to answer.
+        let all = Prefs.recentFolders
+        DispatchQueue.global(qos: .userInitiated).async {
+            let folders = all.filter(FileManager.default.fileExists(atPath:))
+            DispatchQueue.main.async { [weak self] in if let self, self.model.folders != folders { self.model.folders = folders } }
+        }
     }
 
     private func userReturned(left: Date, back: Date) {
@@ -724,7 +734,7 @@ final class NotchController: NSObject {
     private func setMainAgent(_ agent: Agent?) {
         Prefs.mainAgent = agent
         refreshLanes()
-        if model.mainAgent == .codex { onAskCodex(30) }
+        onAskLimits(model.mainAgent, 30)
     }
 
     /// The panel keeps its place, so the next step is visible when the person looks back.
@@ -780,7 +790,8 @@ final class NotchController: NSObject {
         let now = Date()
         dismissed = dismissed.filter { now.timeIntervalSince($0.value) < 30 * 60 }
         let current = Collision.find(in: model.sessions, now: now)
-        model.collision = current.first { dismissed[$0.id] == nil }
+        let collision = current.first { dismissed[$0.id] == nil }
+        if model.collision != collision { model.collision = collision }
         announced.formIntersection(current.map(\.id))
         updateTimer()
         guard let collision = model.collision else { return false }
@@ -852,7 +863,10 @@ final class NotchController: NSObject {
             minute = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    if self.model.isOpen { self.refreshLanes() }
+                    if self.model.isOpen {
+                        self.refreshLanes()
+                        self.onAskLimits(nil, Self.freshness)
+                    }
                     self.updateStuck()
                     _ = self.updateCollision()
                 }
@@ -870,7 +884,8 @@ final class NotchController: NSObject {
         if model.tab != .now { model.tab = .now }
         sync.isWatched = model.tab == .macs
         refreshLanes()
-        onAskCodex(5 * 60)
+        onAskLimits(nil, Self.freshness)
+        refreshFolders()
         // Sees the mouse over other apps too, so a fast exit is never missed.
         // Together the two monitors hear every move, whichever app macOS sends it to.
         let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .scrollWheel]

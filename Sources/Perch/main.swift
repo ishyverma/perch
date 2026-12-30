@@ -43,13 +43,22 @@ if let flag = arguments.firstIndex(of: "--pets"), arguments.count > flag + 1 {
     exit(0)
 }
 
-if arguments.contains("--codex-limits") {
-    guard let codex = CodexLimits.find() else { print("no codex command found"); exit(1) }
-    print(codex)
-    switch CodexLimits.ask(codex) {
-    case .limits(let limits): for limit in limits { print("\(limit.name): \(RaceText.summary(RaceLane(limit)))") }
-    case let other: print(other)
+func ask(_ agents: [(String, () -> LimitAsker.Answer)]) {
+    for (name, ask) in agents {
+        let start = Date(), answer = ask()
+        print(String(format: "%@ answered in %.1f s", name, Date().timeIntervalSince(start)))
+        if case .limits(let limits) = answer { for limit in limits { print("  \(limit.name): \(RaceText.summary(RaceLane(limit)))") } } else { print("  \(answer)") }
     }
+}
+
+if arguments.contains("--codex-limits") {
+    ask([("Codex", CodexLimits.ask)])
+    exit(0)
+}
+
+// What each agent answers, and how long it takes.
+if arguments.contains("--limits") {
+    ask([("Claude", ClaudeLimits.ask), ("Codex", CodexLimits.ask), ("Antigravity", AntigravityLimits.ask)])
     exit(0)
 }
 
@@ -104,11 +113,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var claudeSessions: [Session] = []
     private var terminalSessions: [Session] = []
     private var demo: Demo?
-    private var claudeLimits: [Limit] = []
-    private var codexLimits: [Limit] = []
+    private var limits = LimitBook()
+    private let store = LimitStore.standard
+    private var askers: [Agent: LimitAsker] = [:]
     private var antigravity: AntigravitySource!
-    private var codex: CodexLimits!
-    private var antigravityLimits: [Limit] = []
     private var antigravityReports: [AntigravitySource.Report] = []
     private var approvals: ApprovalServer?
     private var bench: Bench?
@@ -180,38 +188,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         claude = ClaudeSource(onChange: { [weak self] sessions in
             MainActor.assumeIsolated { self?.claudeSessions = sessions; self?.publish() }
         }, onLimits: { [weak self] limits in
-            MainActor.assumeIsolated { self?.claudeLimits = limits; self?.publishLimits() }
+            MainActor.assumeIsolated { self?.note(limits, isWhole: false) }
         })
         terminals = TerminalAgentSource(onChange: { [weak self] sessions in
             MainActor.assumeIsolated { self?.terminalSessions = sessions; self?.publish() }
         }, onLimits: { [weak self] limits in
-            MainActor.assumeIsolated { self?.noteCodex(limits) }
+            MainActor.assumeIsolated { self?.note(limits, isWhole: true) }
         })
         controller.model.isClaudeConnected = ClaudeSetup.isConnected
         controller.onToggleClaude = { [weak self] in self?.toggleClaude() }
         apps = AppAgentSource(onLimits: { [weak self] limits in
-            MainActor.assumeIsolated { self?.noteCodex(limits) }
+            MainActor.assumeIsolated { self?.note(limits, isWhole: true) }
         }, onChange: { [weak self] sessions in
             MainActor.assumeIsolated { self?.appSessions = sessions; self?.publish() }
         })
-        codex = CodexLimits { [weak self] answer in
-            guard let self else { return }
-            if case .limits(let limits) = answer { noteCodex(limits) }
-            controller.model.codexAnswer = answer
-        }
-        controller.onAskCodex = { [weak self] age in self?.codex.refresh(olderThan: age) }
-        codex.refresh()
         antigravity = AntigravitySource { [weak self] reports, limits in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                (self.antigravityReports, self.antigravityLimits) = (reports, limits)
+                self.antigravityReports = reports
                 self.publish()
-                self.publishLimits()
+                self.note(limits, isWhole: false)
             }
         }
         controller.model.isAntigravityConnected = ClaudeSetup.isAntigravityConnected
         controller.onToggleAntigravity = { [weak self] in self?.toggleAntigravity() }
-        if ClaudeSetup.isAntigravityConnected == true { antigravity.start() }
+        if controller.model.isAntigravityConnected == true { antigravity.start() }
+        startLimits()
         controller.asksPerch = { ClaudeSetup.asksPerch }
         controller.onToggleApprovals = { [weak self] in self?.toggleApprovals() }
         controller.onAnswer = { [weak self] approval, answer in self?.approvals?.answer(approval.id, answer) }
@@ -222,7 +224,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         apps.start()
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.claude.refresh() } }
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.claude.refresh(); self?.askLimits(nil, olderThan: 60) } }
+        controller.refreshFolders()
+    }
+
+    // MARK: Limits
+
+    /// What they were last time at once, then what they are now.
+    private func startLimits() {
+        let saved = store.load().filter { limit in
+            switch limit.agent {
+            case .claude: !ClaudeSetup.connectedFolders.isEmpty
+            case .antigravity: ClaudeSetup.isAntigravityConnected == true
+            default: true
+            }
+        }
+        limits.note(saved, isWhole: false)
+        controller.update(limits: limits.all)
+        let questions: [(Agent, @Sendable () -> LimitAsker.Answer)] = [(.claude, { ClaudeLimits.ask() }), (.codex, { CodexLimits.ask() }), (.antigravity, { AntigravityLimits.ask() })]
+        for (agent, ask) in questions {
+            askers[agent] = LimitAsker(ask: ask) { [weak self] answer in self?.heard(answer, from: agent) }
+        }
+        controller.onAskLimits = { [weak self] agent, age in self?.askLimits(agent, olderThan: age) }
+        askLimits(nil, olderThan: 0)
+    }
+
+    /// Claude and Antigravity are only asked once the person has connected them.
+    private func isAllowed(_ agent: Agent) -> Bool {
+        switch agent {
+        // With several accounts, one can be connected without the others. Those not connected are not asked.
+        case .claude: controller.model.isClaudeConnected != nil
+        case .antigravity: controller.model.isAntigravityConnected == true
+        default: true
+        }
+    }
+
+    private func askLimits(_ agent: Agent?, olderThan age: TimeInterval) {
+        for (name, asker) in askers where (agent == nil || agent == name) && isAllowed(name) { asker.refresh(olderThan: age) }
+    }
+
+    private func heard(_ answer: LimitAsker.Answer, from agent: Agent) {
+        // Turned off while it was thinking.
+        guard isAllowed(agent), agent != .claude || !ClaudeSetup.connectedFolders.isEmpty else { return }
+        if case .limits(let found) = answer { note(found, isWhole: true) }
+        if controller.model.answers[agent] != answer { controller.model.answers[agent] = answer }
+    }
+
+    private func note(_ new: [Limit], isWhole: Bool) {
+        let before = limits
+        limits.note(new, isWhole: isWhole)
+        if limits != before { publishLimits() }
+    }
+
+    private func forget(_ agent: Agent) {
+        limits.forget(agent)
+        controller.model.answers[agent] = nil
+        publishLimits()
     }
 
     private func toggleClaude() {
@@ -235,6 +292,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.runModal()
         }
         controller.model.isClaudeConnected = ClaudeSetup.isConnected
+        if ClaudeSetup.isConnected == true {
+            controller.model.answers[.claude] = nil
+            askLimits(.claude, olderThan: 0)
+            controller.open()
+        } else { forget(.claude) }
     }
 
     private func listen() {
@@ -261,26 +323,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.model.isAntigravityConnected = ClaudeSetup.isAntigravityConnected
         if ClaudeSetup.isAntigravityConnected == true {
             antigravity.start()
+            controller.model.answers[.antigravity] = nil
+            askLimits(.antigravity, olderThan: 0)
+            // Its limits are why this was turned on, so show them arrive.
+            controller.open()
         } else {
-            (antigravityReports, antigravityLimits) = ([], [])
+            antigravityReports = []
             publish()
-            publishLimits()
+            forget(.antigravity)
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         controller.saveUsage()
+        store.finish()
         approvals?.stop()
     }
 
-    /// The newest report wins, whichever way it came.
-    private func noteCodex(_ limits: [Limit]) {
-        guard let new = limits.first, new.observedAt > codexLimits.first?.observedAt ?? .distantPast else { return }
-        codexLimits = limits
-        publishLimits()
+    private func publishLimits() {
+        controller.update(limits: limits.all)
+        store.save(limits.all)
     }
-
-    private func publishLimits() { controller.update(limits: claudeLimits + codexLimits + antigravityLimits) }
 
     private func publish() {
         // Codex in a terminal is found both ways. Its terminal knows more, such as where to jump.
