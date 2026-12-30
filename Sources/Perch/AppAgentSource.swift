@@ -94,7 +94,9 @@ final class AppAgentSource: @unchecked Sendable {
     // MARK: Reading
 
     func findRecentLogs() {
-        for root in roots {
+        // Cursor keeps far more beside its chats, and only the chats say anything.
+        let projects = (try? FileManager.default.contentsOfDirectory(at: cursorRoot, includingPropertiesForKeys: nil)) ?? []
+        for root in roots.filter({ $0 != cursorRoot }) + projects.map({ $0.appendingPathComponent("agent-transcripts") }) {
             let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey])
             while let file = files?.nextObject() as? URL { note(file) }
         }
