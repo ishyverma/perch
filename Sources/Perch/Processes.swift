@@ -44,6 +44,19 @@ enum Processes {
         return fields
     }
 
+    /// One variable a process was started with. The others can hold secrets, so they are
+    /// skipped over and never kept.
+    static func variable(_ name: String, of pid: pid_t) -> String? {
+        var mib = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return nil }
+        let count = Int(buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }), wanted = Array("\(name)=".utf8)
+        return buffer[4..<size].split(separator: 0, omittingEmptySubsequences: true).dropFirst(count + 1)
+            .first { $0.starts(with: wanted) }.map { String(decoding: $0.dropFirst(wanted.count), as: UTF8.self) }
+    }
+
     static func workingDirectory(of pid: pid_t) -> String? {
         var info = proc_vnodepathinfo()
         let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)

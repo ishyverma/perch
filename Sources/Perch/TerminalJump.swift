@@ -14,6 +14,14 @@ enum TerminalJump {
 
     static func activate(pid: pid_t) {
         owningApp(of: pid)?.activate(options: .activateAllWindows)
+        // Then to its own tab, in the terminals that can be told which.
+        Task { await TerminalReply.focus(pid) }
+    }
+
+    static func ancestors(of pid: pid_t) -> [pid_t] {
+        var found: [pid_t] = [], current = pid
+        while found.count < 20, let next = parent(of: current), next > 1 { found.append(next); current = next }
+        return found
     }
 
     private static func parent(of pid: pid_t) -> pid_t? {

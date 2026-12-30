@@ -25,22 +25,23 @@ struct BestAccount: Equatable {
 
 enum Launcher {
     /// Opens a new terminal window in `folder` and starts, or goes on with, a session there.
-    static func start(_ agent: Agent, account: String? = nil, in folder: String, resuming id: String? = nil) throws {
+    static func start(_ agent: Agent, account: String? = nil, in folder: String, resuming id: String? = nil, saying prompt: String? = nil) throws {
         let files = FileManager.default
         let home = files.homeDirectoryForCurrentUser
         let place = home.appendingPathComponent("Library/Application Support/Perch/launch")
         try files.createDirectory(at: place, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let file = place.appendingPathComponent("\(agent.name) \(UUID().uuidString.prefix(4)).command")
-        try Data(script(agent, account: account, in: folder, resuming: id, home: home.path).utf8).write(to: file)
+        try Data(script(agent, account: account, in: folder, resuming: id, saying: prompt, home: home.path).utf8).write(to: file)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         // Opens in whichever app the person has chosen for these files: Terminal unless changed.
         NSWorkspace.shared.open(file)
     }
 
-    static func script(_ agent: Agent, account: String?, in folder: String, resuming id: String?, home: String) -> String {
+    static func script(_ agent: Agent, account: String?, in folder: String, resuming id: String?, saying prompt: String? = nil, home: String) -> String {
         var command = agent == .codex ? "codex" : "claude"
         if agent == .claude, let account { command = "CLAUDE_CONFIG_DIR=\(quoted("\(home)/.claude-\(account)")) claude" }
         if let id { command += agent == .codex ? " resume \(quoted(id))" : " --resume \(quoted(id))" }
+        if let prompt { command += " -- \(quoted(prompt))" }
         // An interactive login shell, so the agent is found wherever the person's own shell finds it.
         return """
         #!/bin/zsh
