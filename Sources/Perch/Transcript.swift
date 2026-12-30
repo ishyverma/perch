@@ -143,11 +143,27 @@ struct CodexLog {
     private var commands: [String: String] = [:]
     /// Where the session runs, from the log's first line.
     private(set) var folder: String?
+    let origin: Origin
     var url: URL { reader.url }
 
     init(url: URL) {
         reader = LogReader(url: url)
         folder = Self.folder(in: url)
+        origin = Self.origin(in: url)
+    }
+
+    /// Where a session was started, which decides how to tell that it has ended.
+    enum Origin { case terminal, script, subagent, app }
+
+    static func origin(in rollout: URL) -> Origin {
+        guard let file = try? FileHandle(forReadingFrom: rollout) else { return .app }
+        defer { try? file.close() }
+        guard let data = try? file.read(upToCount: 4096) else { return .app }
+        return origin(String(decoding: data, as: UTF8.self))
+    }
+    static func origin(_ head: String) -> Origin {
+        func has(_ value: String) -> Bool { head.range(of: "\"source\"\\s*:\\s*\(value)", options: .regularExpression) != nil }
+        return has("\"cli\"") ? .terminal : has("\"exec\"") ? .script : has("\\{\\s*\"subagent\"") ? .subagent : .app
     }
 
     mutating func update(folder: String?) {

@@ -31,6 +31,9 @@ final class AppAgentSource: @unchecked Sendable {
     private let queue = DispatchQueue(label: "perch.apps", qos: .utility)
     private let home: URL
     private let onChange: ([Session]) -> Void
+    /// Codex in an app reports limits too.
+    private let onLimits: ([Limit]) -> Void
+    private var limitsAt = Date.distantPast
     private var logs: [URL: Log] = [:]
     private var stream: FSEventStreamRef?
     private var recheck: DispatchWorkItem?
@@ -51,7 +54,8 @@ final class AppAgentSource: @unchecked Sendable {
     private var watched: [URL] = []
     private var isStarted = false
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, onChange: @escaping ([Session]) -> Void) {
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, onLimits: @escaping ([Limit]) -> Void = { _ in }, onChange: @escaping ([Session]) -> Void) {
+        self.onLimits = onLimits
         self.home = home
         self.onChange = onChange
     }
@@ -106,6 +110,10 @@ final class AppAgentSource: @unchecked Sendable {
         log.changedAt = max(changed, log.changedAt)
         log.codex?.update(folder: nil)
         logs[chat] = log
+        if let limits = log.codex?.limits, let at = limits.first?.observedAt, at > limitsAt {
+            limitsAt = at
+            DispatchQueue.main.async { self.onLimits(limits) }
+        }
     }
 
     private func agent(of file: URL) -> Agent? {
@@ -137,12 +145,34 @@ final class AppAgentSource: @unchecked Sendable {
         }
     }
 
+    /// Codex runs as its own process inside every app that uses it. When none is left, its
+    /// sessions are over. The ones Perch starts to ask for limits do not count.
+    private static func isCodexRunning() -> Bool {
+        let all = Processes.mine(), parents = Dictionary(all.map { ($0.pid, $0.parent) }, uniquingKeysWith: { first, _ in first }), me = getpid()
+        return all.contains { process in
+            guard process.name.hasPrefix("codex") else { return false }
+            var pid: pid_t? = process.pid
+            for _ in 0..<5 { pid = pid.flatMap { parents[$0] }; if pid == me { return false } }
+            return true
+        }
+    }
+    /// Replaced in tests.
+    var isCodexAlive: () -> Bool = AppAgentSource.isCodexRunning
+
     func sessions(now: Date = Date()) -> [Session] {
         logs = logs.filter { now.timeIntervalSince($0.value.changedAt) < Self.recent }
+        let isCodexAlive = logs.values.contains { $0.codex?.origin == .app } && isCodexAlive()
         var found = logs.compactMap { file, log -> Session? in
             let isGrowing = now.timeIntervalSince(log.changedAt) < Self.gap(for: log.agent)
             if let codex = log.codex {
                 let folder = codex.folder
+                switch codex.origin {
+                // Its terminal is watched directly, and knows when it has closed.
+                case .terminal, .subagent: return nil
+                // Nobody comes back to a script, so it is gone once it is done.
+                case .script: if codex.state != .working || now.timeIntervalSince(log.changedAt) > 300 { return nil }
+                case .app: if !isCodexAlive { return nil }
+                }
                 var session = Session(pid: apps.first { $0.key.hasPrefix("com.openai.") }?.value ?? 0, agent: .codex, sessionId: file.lastPathComponent,
                                       project: folder.map { ($0 as NSString).lastPathComponent } ?? "Codex",
                                       state: codex.state ?? (isGrowing ? .working : .idle), startedAt: log.startedAt, folder: folder)
@@ -228,7 +258,8 @@ final class AppAgentSource: @unchecked Sendable {
         let sessions = sessions()
         // Going quiet makes no event, so look again once the working ones have had time to.
         recheck?.cancel()
-        if sessions.contains(where: { $0.state == .working }) {
+        // Closing Codex makes no event either.
+        if sessions.contains(where: { $0.state == .working || $0.agent == .codex }) {
             let work = DispatchWorkItem { [weak self] in self?.publish() }
             recheck = work
             queue.asyncAfter(deadline: .now() + Self.workingGap / 2, execute: work)

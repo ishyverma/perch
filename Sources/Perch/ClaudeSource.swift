@@ -15,6 +15,8 @@ final class ClaudeSource {
     private let onLimits: ([Limit]) -> Void
     private var exitWatchers: [pid_t: DispatchSourceProcess] = [:]
     private var last: [Session]?
+    /// Started by a program, not by a person at a prompt.
+    private var helpers: Set<pid_t> = []
 
     init(configDirs: [URL] = ClaudeSource.findConfigDirs(), onChange: @escaping ([Session]) -> Void,
          onLimits: @escaping ([Limit]) -> Void = { _ in }) {
@@ -59,27 +61,34 @@ final class ClaudeSource {
 
     private func load(changedPaths: [String]?) -> [Session] {
         let changed = changedPaths.map { Set($0.map { ($0 as NSString).lastPathComponent }) }
-        var sessions: [Session] = []
+        helpers = []
+        var found: [(session: Session, dir: URL)] = []
         for dir in configDirs {
             let folder = dir.appendingPathComponent("sessions")
             let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
             // Only .json: the neighbouring .key files hold secrets and are never opened.
             for file in files where file.pathExtension == "json" {
-                guard var session = readSession(file, configDir: dir) else { continue }
-                let id = session.sessionId
-                if logs[id] == nil, let url = transcriptURL(for: id, in: dir) {
-                    logs[id] = ClaudeLog(url: url)
-                    logs[id]?.update()
-                } else if changed?.contains("\(id).jsonl") ?? true {
-                    logs[id]?.update()
-                }
-                session.activity = logs[id]?.activity ?? Activity()
-                session.edits = logs[id]?.edits ?? Edits()
-                session.turn = logs[id]?.turn ?? Turn()
-                session.spent = logs[id]?.spent ?? 0
-                session.lastEventAt = logs[id]?.lastEventAt
-                sessions.append(session)
+                if let session = readSession(file, configDir: dir) { found.append((session, dir)) }
             }
+        }
+        let pids = Set(found.map(\.session.pid))
+        var sessions: [Session] = []
+        // Hidden ones are left out first, so their logs are never read.
+        for (session, dir) in found where !(helpers.contains(session.pid) && Self.isHidden(session.pid, among: pids)) {
+            var session = session
+            let id = session.sessionId
+            if logs[id] == nil, let url = transcriptURL(for: id, in: dir) {
+                logs[id] = ClaudeLog(url: url)
+                logs[id]?.update()
+            } else if changed?.contains("\(id).jsonl") ?? true {
+                logs[id]?.update()
+            }
+            session.activity = logs[id]?.activity ?? Activity()
+            session.edits = logs[id]?.edits ?? Edits()
+            session.turn = logs[id]?.turn ?? Turn()
+            session.spent = logs[id]?.spent ?? 0
+            session.lastEventAt = logs[id]?.lastEventAt
+            sessions.append(session)
         }
         let live = Set(sessions.map(\.sessionId))
         logs = logs.filter { live.contains($0.key) }
@@ -109,6 +118,13 @@ final class ClaudeSource {
         return folder == ".claude" ? nil : String(folder.dropFirst(".claude-".count))
     }
 
+    /// Plugins and other agents run Claude in the background, with no window to go to. One that
+    /// an app runs for the person, such as T3 Code, still counts.
+    private static func isHidden(_ pid: pid_t, among sessions: Set<pid_t>) -> Bool {
+        guard TerminalReply.tty(of: pid) == nil else { return false }
+        return TerminalJump.owningApp(of: pid) == nil || TerminalJump.ancestors(of: pid).contains(where: sessions.contains)
+    }
+
     private func readSession(_ file: URL, configDir: URL) -> Session? {
         guard let data = try? Data(contentsOf: file),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -116,6 +132,7 @@ final class ClaudeSource {
               let sessionId = json["sessionId"] as? String,
               let cwd = json["cwd"] as? String,
               kill(pid, 0) == 0 else { return nil }
+        if (json["entrypoint"] as? String)?.hasPrefix("sdk") == true { helpers.insert(pid) }
         return Session(
             pid: pid,
             agent: .claude,
