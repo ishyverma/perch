@@ -366,6 +366,133 @@ private extension Box where T == StuckWatch {
     @Test func aBrokenCodexIsNotWaitedFor() { #expect(CodexLimits.ask("/usr/bin/false") == .failed) }
 }
 
+@Suite struct AskedLimitTests {
+    @Test func readsWhatClaudeAnswers() {
+        let reply = json(#"{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":9,"resets_at":"2026-12-30T20:10:00+00:00"},"seven_day":{"utilization":81,"resets_at":"2027-01-02T05:00:00.250000+00:00"},"seven_day_opus":null}}"#)
+        guard case .limits(let limits) = ClaudeLimits.read(reply, account: "work", now: now) else { Issue.record("no limits"); return }
+        #expect(limits.map(\.name) == ["Claude work 5h", "Claude work week"] && limits.map(\.used) == [0.09, 0.81])
+        #expect(limits[0].resetsAt == Date(timeIntervalSince1970: 1_798_661_400))
+        #expect(ClaudeLimits.read(json(#"{"rate_limits_available":false,"rate_limits":null}"#), account: nil) == .unlimited)
+        #expect(ClaudeLimits.read(json(#"{"rate_limits_available":true,"rate_limits":null}"#), account: nil) == .failed)
+        #expect(ClaudeLimits.read([:], account: nil) == .failed)
+    }
+    @Test func readsWhatAntigravityAnswers() {
+        let bucket = #"{"remaining_fraction":0.75,"reset_time":"2027-01-20T08:00:00Z"}"#
+        let reply = json(#"{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.75,"reset_time":"2027-01-20T08:00:00Z"}]}]}}}"#)
+        // The same limit, whether it was asked or its status line said so.
+        #expect(AntigravityLimits.read(reply, now: now) == .limits(Limit.antigravity(json(#"{"quota":{"gemini-weekly":\#(bucket)}}"#), observedAt: now)))
+        #expect(AntigravityLimits.read(json(#"{"status":"ERROR"}"#)) == .failed)
+    }
+    @Test func aCommandThatHangsIsLeft() {
+        let start = Date()
+        let answer: Int? = AgentCommand.talk(to: "/bin/sleep", ["20"], timeout: 0.5) { _, _ in 1 }
+        #expect(answer == nil && Date().timeIntervalSince(start) < 5)
+    }
+    @Test func aHelperLeftRunningIsNotWaitedFor() {
+        let start = Date()
+        let answer = AgentCommand.talk(to: "/bin/sh", ["-c", #"sleep 20 & printf '{"a":7}\n'"#]) { json, _ in json["a"] as? Int }
+        #expect(answer == 7 && Date().timeIntervalSince(start) < 5)
+    }
+    @Test func theLastLineNeedsNoEnd() {
+        #expect(AgentCommand.talk(to: "/bin/sh", ["-c", #"printf 'hello\n{"a":7}'"#]) { json, _ in json["a"] as? Int } == 7)
+    }
+}
+
+@Suite struct LimitBookTests {
+    private func limit(_ agent: Agent, _ used: Double, at seen: Double, reset: Double = 9_000, window: Double = 18_000, account: String? = nil) -> Limit {
+        Limit(agent: agent, account: account, window: window, used: used, resetsAt: now.addingTimeInterval(reset), observedAt: now.addingTimeInterval(seen))
+    }
+    @Test func anEmptyReportClearsNothing() {
+        var book = LimitBook()
+        book.note([limit(.antigravity, 0.3, at: 0)], isWhole: true)
+        // What the status line says before the first message.
+        book.note([], isWhole: false)
+        #expect(book.all.map(\.used) == [0.3])
+    }
+    @Test func onlyAnAnswerCanLowerAFigure() {
+        var book = LimitBook()
+        book.note([limit(.claude, 0.5, at: 0)], isWhole: true)
+        book.note([limit(.claude, 0.2, at: 10)], isWhole: false) // an idle chat repeating itself
+        #expect(book.all[0].used == 0.5)
+        book.note([limit(.claude, 0.4, at: 20)], isWhole: true)
+        #expect(book.all[0].used == 0.4)
+        book.note([limit(.claude, 0.9, at: 5)], isWhole: true) // late
+        #expect(book.all[0].used == 0.4)
+        book.note([limit(.claude, 0.01, at: 30, reset: 27_000)], isWhole: false) // a new window
+        #expect(book.all[0].used == 0.01)
+        book.note([limit(.claude, 0.99, at: 40)], isWhole: false) // the one before it, again
+        #expect(book.all[0].used == 0.01)
+    }
+    @Test func anAnswerDropsWhatIsGone() {
+        var book = LimitBook()
+        book.note([limit(.codex, 0.5, at: 0), limit(.codex, 0.5, at: 0, reset: 5, window: 604_800), limit(.claude, 0.5, at: 0), limit(.claude, 0.1, at: 0, account: "work")], isWhole: true)
+        book.note([limit(.codex, 0.1, at: 10, window: 2_592_000)], isWhole: true)
+        // The 5h limit is gone. The weekly one has reset, so it is full.
+        #expect(Set(book.all.filter { $0.agent == .codex }.map(\.window)) == [2_592_000, 604_800])
+        #expect(book.all.filter { $0.agent == .claude }.count == 2)
+        book.forget(.claude)
+        #expect(book.all.allSatisfy { $0.agent == .codex })
+    }
+    @Test func lastFiguresAreThereAtLaunch() {
+        let store = LimitStore(file: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID())/limits.json"))
+        defer { try? FileManager.default.removeItem(at: store.file.deletingLastPathComponent()) }
+        #expect(store.load().isEmpty)
+        let all = [limit(.antigravity, 0.3, at: 0), limit(.claude, 0.1, at: 0, account: "work")]
+        store.save(all); store.finish()
+        #expect(store.load() == all)
+    }
+    @Test func everyAgentKeepsALane() {
+        let all = [limit(.claude, 0.9, at: 0), limit(.claude, 0.8, at: 0, window: 604_800), limit(.claude, 0.7, at: 0, account: "a"), limit(.claude, 0.6, at: 0, account: "b"),
+                   limit(.codex, 0.5, at: 0), limit(.codex, 0.4, at: 0, window: 604_800), limit(.antigravity, 0, at: 0)]
+        let lanes = RaceLane.race(all, first: .claude, count: 5, now: now)
+        #expect(lanes.count == 5 && Set(lanes.map(\.limit.agent)) == [.claude, .codex, .antigravity] && lanes[0].limit.agent == .claude)
+        #expect(RaceLane.race(Array(all.prefix(2)), first: .codex, count: 5, now: now).count == 2)
+    }
+}
+
+@MainActor @Suite struct LimitPromptTests {
+    @Test func saysWhatItIsWaitingFor() {
+        let model = NotchModel()
+        (model.isClaudeConnected, model.isAntigravityConnected) = (true, true)
+        model.lanes = [RaceLane(Limit(agent: .claude, account: nil, window: 18_000, used: 0.1, resetsAt: Date().addingTimeInterval(60), observedAt: Date()))]
+        // Turned on, but not the main agent: it still says so at once.
+        #expect(model.prompt == .asking(.antigravity))
+        model.answers[.antigravity] = .failed
+        #expect(model.prompt == .failed(.antigravity))
+        model.isAntigravityConnected = false
+        #expect(model.prompt == nil)
+        model.lanes = []
+        #expect(model.prompt == .asking(.claude))
+        model.answers[.claude] = .unlimited
+        #expect(model.prompt == .noLimits(.claude))
+    }
+    @Test func asksOnceAndNotTooOften() async throws {
+        var heard = 0
+        let asker = LimitAsker(ask: { .unlimited }) { _ in heard += 1 }
+        asker.refresh(); asker.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        asker.refresh(olderThan: 60)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(heard == 1 && !asker.isAsking)
+        asker.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(heard == 2)
+    }
+    /// Agents report many times a minute. The same news again must not redraw the panel.
+    @Test func theSameNewsDrawsNothing() {
+        let controller = NotchController(account: Account(site: nil, key: nil), defaults: UserDefaults(suiteName: "perch.test")!)
+        controller.messenger.canType = { _ in true }
+        let sessions = [session(1, .claude, .working), session(2, .codex, .idle)]
+        let limits = [Limit(agent: .claude, account: nil, window: 18_000, used: 0.1, resetsAt: Date().addingTimeInterval(6_000), observedAt: Date())]
+        controller.update(sessions); controller.update(limits: limits)
+        var changes = 0
+        let watch = controller.model.objectWillChange.sink { changes += 1 }
+        controller.update(sessions); controller.update(limits: limits)
+        #expect(changes == 0)
+        watch.cancel()
+    }
+}
+
 @Suite(.serialized) struct QuietTests {
     @Test func nightsCrossMidnight() {
         let store = Prefs.store, name = "perch.quiet.\(UUID())"
