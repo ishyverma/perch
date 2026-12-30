@@ -138,19 +138,20 @@ final class Demo {
 @MainActor
 enum Snapshot {
     /// Each card, and the closed notch with the bird in each mood.
-    private static func writeCards(to folder: URL, at screenY: CGFloat) {
+    private static func writeCards(to folder: URL, at screenY: CGFloat, look: Look) {
         func picture(_ name: String, isOpen: Bool = true, _ prepare: (NotchModel) -> Void) {
             let model = NotchModel()
             model.sessions = Demo.sessions(beat: 0)
             let window = NSPanel(contentRect: NSRect(origin: CGPoint(x: 40, y: screenY), size: NotchModel.canvas),
                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            window.appearance = look.appearance
             window.contentView = NSHostingView(rootView: NotchView(model: model, actions: NotchActions()).background(Color(white: 0.55)))
             window.orderFrontRegardless()
             prepare(model)
             run(0.3)
             if isOpen { model.mode = .open }
             run(1.2)
-            save(window, to: folder.appendingPathComponent("\(name).png"))
+            save(window, to: folder.appendingPathComponent("\(name)\(look == .light ? "-light" : "").png"))
             window.orderOut(nil)
         }
         let command = Demo.approval("Bash", #"{"command":"git push origin main --force-with-lease","description":"Push the rebased branch"}"#)
@@ -168,10 +169,26 @@ enum Snapshot {
             model.shares = [model.sessions[0].id: "40% of 5h"]
             model.stuck = [model.sessions[1].id: "Failed 3 times in a row"]
         }
+        let question = Demo.approval("AskUserQuestion", #"{"questions":[{"question":"Where should the sessions be stored?","header":"Storage","multiSelect":false,"options":[{"label":"Postgres","description":"Already in the stack, survives restarts"},{"label":"Redis","description":"Faster, but one more thing to run"},{"label":"In memory","description":"Fine for now, lost on every deploy"}]}]}"#)
+        picture("question") { $0.approvals = [question]; $0.card = .approval(question) }
+        let plan = Demo.approval("ExitPlanMode", ###"{"plan":"## Move sessions to Postgres\n\n1. Add a `sessions` table with an index on **expires_at**\n2. Write through to both stores for one release\n\n### Risks\n- Old cookies stop working\n- The migration locks `users` for about a second\n\n```\nnpm run migrate\n```"}"###)
+        picture("plan") { $0.approvals = [plan]; $0.card = .approval(plan) }
+        picture("composer") { model in
+            model.reachable = Set(model.sessions.map(\.id))
+            model.queued = [model.sessions[0].id: ["Then write the changelog"]]
+            model.lanes = RaceLane.race(Demo.limits(), first: .claude, count: 2)
+        }
+        picture("composer-typed") { model in
+            model.reachable = Set(model.sessions.map(\.id))
+            (model.target, model.draft) = (.ready, "Commit what you have and stop")
+            model.pet = .cat
+        }
+        picture("composer-new") { $0.folders = ["/demo/landing"]; $0.draft = "Make the hero shorter"; $0.mainAgent = .codex }
+        for pet in Pet.allCases where pet != .nobody { picture("pet-\(pet.rawValue)", isOpen: false) { $0.pet = pet } }
         picture("no-antigravity") { $0.mainAgent = .antigravity; $0.lanes = Array(RaceLane.race(Demo.limits()).prefix(2)) }
         for (name, count, isLow) in [("bird-working", 5, false), ("bird-panic", 5, true), ("bird-asleep", 1, false)] {
             picture(name, isOpen: false) { model in
-                model.showsBird = true
+                model.pet = .bird
                 if count == 1 { model.sessions = [Demo.finished()] }
                 if isLow { model.lanes = RaceLane.race(Demo.limits()); model.mainAgent = .codex }
             }
@@ -185,7 +202,7 @@ enum Snapshot {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let screenY = (NSScreen.main?.frame.midY ?? 400) - NotchModel.canvas.height / 2
-        writeCards(to: folder, at: screenY)
+        for look in [Look.dark, .light] { writeCards(to: folder, at: screenY, look: look) }
         if arguments.contains("--cards") { return }
         for (name, mode, beat, count) in [("collapsed", NotchModel.Mode.collapsed, 0, 5), ("peek", .peek, 2, 5), ("crash", .peek, 1, 5),
                                           ("open", .open, 2, 5), ("recap", .open, 0, 5), ("empty", .open, 0, 0)] {
@@ -204,6 +221,7 @@ enum Snapshot {
             let window = NSPanel(contentRect: NSRect(origin: CGPoint(x: 40, y: screenY), size: NotchModel.canvas),
                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             window.contentView = view
+            window.appearance = Look.dark.appearance
             window.orderFrontRegardless()
             run(0.3)
             model.alert = model.sessions.first.map(Alert.session)
@@ -300,11 +318,18 @@ enum HoverTest {
 /// Claude session can be pointed at it without touching anyone's own settings.
 enum AnswerTest {
     nonisolated(unsafe) private static var server: ApprovalServer!
-    static func run(socket: String, answer: Approval.Answer) -> Never {
+    /// `first` picks the first option of every question, and `revise` sends a plan back.
+    static func run(socket: String, answer: String) -> Never {
         setvbuf(stdout, nil, _IOLBF, 0)
         server = ApprovalServer(path: socket, onAsk: { approval in
             print("\(approval.title) [\(approval.project)] \(approval.detail)")
-            server.answer(approval.id, answer)
+            let reply: Approval.Answer = switch answer {
+            case "allow": approval.agreeing
+            case "first": approval.choosing(Dictionary(uniqueKeysWithValues: approval.questions.map { ($0.text, $0.options[0].label) }))
+            case "revise": Approval.revising("Put the word BANANA in the title")
+            default: .deny
+            }
+            server.answer(approval.id, reply)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { exit(0) }
         }, onGone: { _ in print("gone") })
         server.start()
@@ -318,7 +343,7 @@ enum BirdDemo {
     static func run(_ controller: NotchController) {
         let model = controller.model
         Task {
-            model.showsBird = true
+            model.pet = .bird
             for turn in 0..<20 {
                 let mood = turn % 3
                 var agents = Demo.sessions(beat: 0)
@@ -332,6 +357,116 @@ enum BirdDemo {
     }
 }
 
+/// Closes from the keyboard and films what is on screen where the logos sit, since a window
+/// can be "on screen" with nothing drawn in it. Then presses a key, which the app in front should get.
+@MainActor
+enum BlinkTest {
+    private final class Film: @unchecked Sendable { var isOn = true; let start = Date(); var frames: [(ms: Int, black: Int, bright: Int)] = [] }
+    static func run(_ controller: NotchController) {
+        let window = NSApp.windows.max { $0.frame.height < $1.frame.height }!, number = CGWindowID(window.windowNumber), model = controller.model
+        controller.followsPointer = false
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        let capture = unsafeBitCast(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"), to: Capture.self)
+        Task {
+            func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+            await wait(0.5)
+            model.pet = .nobody
+            controller.update(Demo.sessions(beat: 0)); await wait(0.5)
+            let screen = NSScreen.screens[0].frame, lip = NotchModel.lipHeight, width = model.notch.width
+            let area = CGRect(x: window.frame.midX - width / 2, y: screen.height - window.frame.maxY + model.notch.height, width: width, height: lip)
+            var blanks: [Int] = []
+            for _ in 1...25 {
+                do {
+                    controller.toggleFromKeyboard()
+                    await wait(0.45)
+                    let film = Film()
+                    Thread.detachNewThread {
+                        while film.isOn {
+                            let ms = Int(Date().timeIntervalSince(film.start) * 1000)
+                            guard let image = capture(area, 8, number, 1)?.takeRetainedValue(), let data = image.dataProvider?.data as Data? else { film.frames.append((ms, 0, 0)); continue }
+                            var black = 0, bright = 0
+                            for y in stride(from: 0, to: image.height, by: 2) { for x in stride(from: 0, to: image.width, by: 2) {
+                                let at = y * image.bytesPerRow + x * 4
+                                if data[at + 3] > 200 { black += 1 }
+                                if data[at + 3] > 200, max(data[at], data[at + 1], data[at + 2]) > 120 { bright += 1 }
+                            } }
+                            film.frames.append((ms, black, bright))
+                        }
+                    }
+                    await wait(0.05); controller.toggleFromKeyboard(); await wait(0.45)
+                    film.isOn = false; await wait(0.05)
+                    let blank = film.frames.filter { $0.black == 0 }
+                    if let first = blank.first, let last = blank.last { blanks.append(last.ms - first.ms) }
+                }
+            }
+            print("blank in \(blanks.count) of 25 closes, for \(blanks) ms")
+            // Only into the small window made for this test, never into someone's work.
+            guard NSWorkspace.shared.frontmostApplication?.localizedName == "front" else { print("no test window in front, so no key pressed"); return NSApp.terminate(nil) }
+            for isDown in [true, false] { CGEvent(keyboardEventSource: nil, virtualKey: 7, keyDown: isDown)?.post(tap: .cghidEventTap) }
+            await wait(0.5)
+            NSApp.terminate(nil)
+        }
+    }
+}
+
+/// Types into the message box and films it. The same letter again and again must never move
+/// up or down, not even for one frame.
+@MainActor
+enum TypeTest {
+    private static let typeStart = 102
+    private final class Film: @unchecked Sendable { var isOn = true; var images: [CGImage] = [] }
+    static func run(_ controller: NotchController, to folder: URL?) {
+        let window = NSApp.windows.max { $0.frame.height < $1.frame.height }!, number = CGWindowID(window.windowNumber), model = controller.model
+        controller.followsPointer = false
+        controller.messenger.canType = { _ in true }
+        LineField.caret = .systemPink
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        let capture = unsafeBitCast(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"), to: Capture.self)
+        Task {
+            func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+            func key(_ code: UInt16, _ text: String) async {
+                guard let window = NSApp.windows.first(where: \.isKeyWindow) else { return }
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                    context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code) { NSApp.postEvent(event, atStart: false) }
+                }
+                await wait(0.09)
+            }
+            await wait(0.5)
+            controller.update(Demo.sessions(beat: 0)); controller.update(limits: Demo.limits()); await wait(0.5)
+            controller.toggleFromKeyboard(); await wait(0.8)
+            for _ in 0..<4 { await key(7, "x") }
+            let screen = NSScreen.screens[0].frame
+            let top = screen.height - window.frame.maxY + model.notch.height + NotchModel.headerHeight + CGFloat(model.rows.count) * NotchModel.rowHeight
+            let box = CGRect(x: window.frame.midX - 200, y: top - 20, width: 400, height: NotchModel.composerHeight + 40)
+            let film = Film()
+            Thread.detachNewThread { while film.isOn { if let image = capture(box, 8, number, 1)?.takeRetainedValue() { film.images.append(image) } } }
+            for letter in String(repeating: "please fix the login page ", count: 4) { await key(0, String(letter)) }
+            film.isOn = false; await wait(0.1)
+            film.images.removeFirst(film.images.count / 3) // until a tall and a deep letter are there to stay
+            var seen: [String: Int] = [:], order: [String] = []
+            for (index, image) in film.images.enumerated() {
+                guard let data = image.dataProvider?.data as Data? else { continue }
+                let scale = image.width / 400
+                // Between the name and the button.
+                func extent(_ xs: Range<Int>, _ floor: UInt8) -> String {
+                    var first = -1, last = -1
+                    for y in 22 * scale..<(image.height - 22 * scale) {
+                        // Its green part, which a pink caret has little of.
+                        if xs.contains(where: { x in data[y * image.bytesPerRow + x * 4 + 1] > floor }) { if first < 0 { first = y }; last = y }
+                    }
+                    return "\(first)-\(last)"
+                }
+                let name = extent((typeStart * scale)..<((typeStart + 250) * scale), 190)
+                if seen[name] == nil { order.append(name) }; if index % 250 == 0 || seen[name] == nil { if let folder { try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("type-\(index)-\(name).png")) } }
+                seen[name, default: 0] += 1
+            }
+            print("\(film.images.count) frames; rows the letters cover:", order.map { "\($0) x\(seen[$0]!)" }.joined(separator: ", "))
+            NSApp.terminate(nil)
+        }
+    }
+}
+
 /// Goes through the cards and the keyboard with made-up agents. Leave the mouse and keyboard alone.
 @MainActor
 enum CardTest {
@@ -339,11 +474,11 @@ enum CardTest {
         let model = controller.model
         func check(_ name: String, _ isRight: Bool) { print("\(isRight ? "ok  " : "FAIL") \(name)") }
         func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
-        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) async {
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], _ text: String = "") async {
             guard let window = NSApp.windows.first(where: \.isKeyWindow) else { return }
             for type in [NSEvent.EventType.keyDown, .keyUp] {
                 let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-                                             windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)
+                                             windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)
                 if let event { NSApp.postEvent(event, atStart: false) }
             }
             await wait(0.2)
@@ -396,6 +531,23 @@ enum CardTest {
             check("the right arrow shows what it did", last.turn.message == nil || model.card == .finished(last))
             await key(53); await key(53); await wait(0.4)
             check("Escape closes", !model.isOpen && model.selectedRow == nil)
+
+            var sent: [String] = []
+            controller.messenger.canType = { _ in true }
+            controller.messenger.type = { text, session, _ in sent.append("\(session.project): \(text)"); return .sent }
+            controller.update(agents); await wait(0.6)
+            controller.toggleFromKeyboard(); await wait(0.6)
+            await key(4, [], "h"); await key(34, [], "i")
+            check("the shortcut leaves you ready to write: \(model.draft)", model.draft == "hi")
+            for _ in 0..<9 { await key(125) }
+            check("the arrows choose who to, and keep what was written", model.aim == .session(model.rows.last!.id) && model.draft == "hi")
+            await key(36, [], "\r"); await wait(0.2)
+            check("Return sends it, and stays open: \(sent)", sent == ["\(model.rows.last!.project): hi"] && model.draft.isEmpty && model.isOpen)
+            for _ in 0..<9 { await key(126) }
+            await key(4, [], "y"); await key(36, [], "\r"); await wait(0.2)
+            check("a busy agent gets it later", sent.count == 1 && model.queued[model.rows.first!.id] == ["y"])
+            await key(53); await wait(0.4)
+            check("Escape closes while writing", !model.isOpen)
             NSApp.terminate(nil)
         }
     }

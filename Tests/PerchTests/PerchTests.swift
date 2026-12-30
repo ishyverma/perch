@@ -281,6 +281,7 @@ private func session(_ pid: pid_t, _ agent: Agent, _ state: SessionState, _ path
 
         """.utf8).write(to: file)
         let source = AppAgentSource(home: home) { _ in }
+        source.isCodexAlive = { true }
         source.findRecentLogs()
         let found = source.sessions()
         #expect(found.map(\.project) == ["spool"] && found.first?.state == .working && found.first?.stepText == "Running a command")

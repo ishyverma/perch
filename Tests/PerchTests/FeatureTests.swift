@@ -239,9 +239,26 @@ private extension Box where T == StuckWatch {
     @Test func hiddenCharactersAreShown() {
         #expect(Approval(request("Bash", #"{"command":"echo ‮hi​"}"#))?.detail == "echo \\u{202e}hi\\u{200b}")
     }
-    @Test func leavesQuestionsToTheTerminal() {
+    @Test func answersQuestions() throws {
+        let ask = try #require(Approval(request("AskUserQuestion", #"{"questions":[{"question":"Which?","options":[{"label":"A","description":"a"},{"label":"B"}],"multiSelect":true}]}"#)))
+        #expect(ask.questions == [Question(text: "Which?", header: nil, options: [.init(label: "A", detail: "a"), .init(label: "B", detail: nil)], takesSeveral: true)])
+        let decision = (json(ask.choosing(["Which?": "A, B"]).reply)["hookSpecificOutput"] as? [String: Any])?["decision"] as? [String: Any]
+        let input = decision?["updatedInput"] as? [String: Any]
+        #expect(decision?["behavior"] as? String == "allow" && input?["answers"] as? [String: String] == ["Which?": "A, B"])
+        #expect((input?["questions"] as? [Any])?.count == 1)
+    }
+    @Test func plansCanBeSentBack() throws {
+        let plan = try #require(Approval(request("ExitPlanMode", ##"{"plan":"# Do it\n- one"}"##)))
+        #expect(plan.plan == "# Do it\n- one" && plan.summary == "Plan is ready")
+        #expect(plan.agreeing.reply.contains(#""updatedInput":{"plan":"#) && plan.agreeing.reply.contains(#""behavior":"allow""#))
+        #expect(Approval(request("Bash", #"{"command":"ls"}"#))?.agreeing == .allow)
+        #expect(Approval.revising("say \"hi\"").reply.contains(#"say \"hi\""#))
+        #expect(PlanText.lines("# A\n\n\n  - b\n```\n# c\n```\nd") == [.heading("A"), .gap, .item("b", depth: 1), .code("# c"), .text("d")])
+    }
+    @Test func leavesOddRequestsToTheTerminal() {
         #expect(Approval(request("AskUserQuestion", "{}")) == nil)
-        #expect(Approval(request("ExitPlanMode", #"{"plan":"x"}"#)) == nil)
+        #expect(Approval(request("AskUserQuestion", #"{"questions":[{"question":"Which?","options":[{"name":"A"}]}]}"#)) == nil)
+        #expect(Approval(request("ExitPlanMode", "{}")) == nil)
         #expect(Approval(request("Bash", #"{"command":"\#(String(repeating: "x", count: 30_000))"}"#)) == nil)
         #expect(Approval(Data("nonsense".utf8)) == nil)
     }
@@ -335,5 +352,139 @@ private extension Box where T == StuckWatch {
         let limits = [limit(.codex, nil, used: 1), limit(.claude, nil, used: 0.1), limit(.claude, "b", used: 0.2)]
         #expect(RaceLane.race(limits, first: .claude, count: 3, now: now).map(\.limit.agent) == [.claude, .claude, .codex])
         #expect(RaceLane.race(limits, first: .codex, count: 1, now: now).map(\.limit.agent) == [.codex])
+    }
+}
+
+@Suite struct CodexLimitTests {
+    @Test func readsWhatCodexAnswers() {
+        let reply = json(#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":41,"windowDurationMins":300,"resetsAt":1800003600},"secondary":{"usedPercent":5,"windowDurationMins":10080,"resetsAt":1800300000}}}}"#)
+        guard case .limits(let limits) = CodexLimits.read(reply, now: now) else { Issue.record("no limits"); return }
+        #expect(limits.map(\.name) == ["Codex 5h", "Codex week"] && limits.map(\.used) == [0.41, 0.05] && limits[0].observedAt == now)
+        #expect(CodexLimits.read(json(#"{"id":2,"result":{"rateLimits":{"primary":null,"secondary":null}}}"#)) == .unlimited)
+        #expect(CodexLimits.read(json(#"{"id":2,"error":{"message":"chatgpt authentication required"}}"#)) == .failed)
+    }
+    @Test func aBrokenCodexIsNotWaitedFor() { #expect(CodexLimits.ask("/usr/bin/false") == .failed) }
+}
+
+@Suite(.serialized) struct QuietTests {
+    @Test func nightsCrossMidnight() {
+        let store = Prefs.store, name = "perch.quiet.\(UUID())"
+        Prefs.store = UserDefaults(suiteName: name)!
+        defer { Prefs.store.removePersistentDomain(forName: name); Prefs.store = store }
+        func at(_ hour: Int) -> Date { Calendar.current.startOfDay(for: now).addingTimeInterval(Double(hour) * 3600 + 60) }
+        #expect(!Prefs.isQuiet(at: at(23)))
+        Prefs.quietHours = (22, 8)
+        #expect([23, 0, 7].allSatisfy { Prefs.isQuiet(at: at($0)) } && [8, 12, 21].allSatisfy { !Prefs.isQuiet(at: at($0)) })
+        Prefs.quietHours = (0, 9)
+        #expect(Prefs.isQuiet(at: at(0)) && !Prefs.isQuiet(at: at(23)))
+        Prefs.quietHours = nil
+        Prefs.quietUntil = at(13)
+        #expect(Prefs.isQuiet(at: at(12)) && !Prefs.isQuiet(at: at(14)))
+        #expect(Prefs.pet == .bird)
+        Prefs.store.set(true, forKey: "birdOff")
+        #expect(Prefs.pet == .nobody)
+    }
+}
+
+@MainActor @Suite struct MessageTests {
+    private final class Sent { var all: [String] = []; var works = true }
+    private func setUp(_ sessions: [Session]) -> (NotchModel, Messenger, Sent) {
+        let model = NotchModel(), messenger = Messenger(model: model), sent = Sent()
+        messenger.canType = { $0.agent != .cursor }
+        messenger.type = { text, session, _ in sent.all.append("\(session.project): \(text)"); return sent.works ? .sent : .failed }
+        model.sessions = sessions
+        messenger.update(sessions, previous: [:])
+        return (model, messenger, sent)
+    }
+    @Test func choosesSomeoneItCanReach() {
+        let (model, _, _) = setUp([session(1, .cursor, .working), session(2, .codex, .idle), session(3, .claude, .idle)])
+        #expect(model.aim == .session(model.sessions[1].id) && model.ready.count == 2)
+        model.target = .session("gone")
+        #expect(model.aim == .session(model.sessions[1].id))
+        model.sessions = []
+        #expect(model.aim == nil)
+        (model.folders, model.mainAgent) = (["/w"], .codex)
+        #expect(model.aim == .new(.codex, folder: "/w"))
+    }
+    @Test func busyAgentsGetItWhenDone() async throws {
+        let (model, messenger, sent) = setUp([session(1, .claude, .working)])
+        func become(_ state: SessionState) {
+            let before = [model.sessions[0].id: model.sessions[0].state]
+            model.sessions = [session(1, .claude, state)]
+            messenger.update(model.sessions, previous: before)
+        }
+        for text in ["one", "two"] { model.draft = text; messenger.sendDraft() }
+        #expect(model.queued.values.first == ["one", "two"] && model.draft.isEmpty && sent.all.isEmpty)
+        become(.idle); try await Task.sleep(for: .seconds(1.4))
+        #expect(sent.all == ["p1: one"] && model.queued.values.first == ["two"])
+        // Still idle: the second waits for the first to be done.
+        become(.idle); try await Task.sleep(for: .seconds(1.3))
+        #expect(sent.all.count == 1)
+        become(.working); sent.works = false; become(.idle); try await Task.sleep(for: .seconds(1.4))
+        #expect(model.queued.values.first == ["two"]) // could not be typed, so it is not lost
+        model.sessions = []; messenger.update([], previous: [:])
+        #expect(model.queued.isEmpty)
+    }
+    @Test func everyoneReadyGetsIt() async throws {
+        let (model, messenger, sent) = setUp([session(1, .claude, .working), session(2, .codex, .idle), session(3, .claude, .idle)])
+        (model.target, model.draft) = (.ready, " go ")
+        messenger.sendDraft(); try await Task.sleep(for: .milliseconds(200))
+        #expect(sent.all == ["p2: go", "p3: go"] && model.composerNote == "Sent to 2")
+    }
+    @Test func rowsUnderThePointer() {
+        let (model, _, _) = setUp([session(1, .claude, .idle), session(2, .codex, .idle)])
+        let top = model.notch.height + NotchModel.headerHeight
+        #expect(model.row(at: top + 1)?.pid == 1 && model.row(at: top + 50)?.pid == 2 && model.row(at: top - 1) == nil && model.row(at: top + 100) == nil)
+    }
+}
+
+@Suite struct LooksTests {
+    @Test func everyCompanionIsDrawnWhole() {
+        for pet in [Pet.cat, .frog, .ghost, .robot] {
+            for mood in [BirdView.Mood.working, .asleep, .panicking] {
+                for picture in PetArt.loop(pet, mood).pictures {
+                    let rows = picture.split(separator: "\n")
+                    #expect(rows.count == Bird.height && rows.allSatisfy { $0.count == Bird.width }, "\(pet) \(mood)")
+                    #expect(Set(picture).subtracting([".", "\n"]).isSubset(of: PetArt.palette(pet).keys), "\(pet) \(mood)")
+                }
+            }
+        }
+    }
+    @Test func everySoundIsHeardAndNoneIsTooLoud() {
+        for style in Sounds.Style.allCases {
+            let data = Sounds.wave([(440, 0)], style: style)
+            let peak = data.dropFirst(44).withUnsafeBytes { raw in raw.bindMemory(to: Int16.self).map { abs(Int($0)) }.max() ?? 0 }
+            #expect((3_000...20_000).contains(peak), "\(style) \(peak)")
+        }
+    }
+    @Test func newAgentsGetTheirFirstMessage() {
+        #expect(Launcher.script(.claude, account: nil, in: "/a", resuming: nil, saying: "it's on", home: "/h").contains("claude -- "))
+    }
+}
+
+@Suite struct ClosedAgentTests {
+    private func codex(_ source: String, done: Bool, alive: Bool) throws -> [Session] {
+        let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent(".codex/sessions/2026/12/15/rollout-1.jsonl")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"""
+        {"type":"session_meta","payload":{"cwd":"/w/app","originator":"x","source":\#(source)}}
+        {"type":"event_msg","payload":{"type":"\#(done ? "task_complete" : "task_started")"}}
+
+        """#.utf8).write(to: file)
+        let app = AppAgentSource(home: home) { _ in }
+        app.isCodexAlive = { alive }
+        app.findRecentLogs()
+        return app.sessions()
+    }
+    @Test func closedCodexSessionsAreNotListed() throws {
+        // A terminal one is found by its process, never by the log it leaves behind.
+        #expect(try codex(#""cli""#, done: true, alive: true).isEmpty && codex(#""cli""#, done: false, alive: true).isEmpty)
+        #expect(try codex(#""vscode""#, done: true, alive: true).map(\.state) == [.idle])
+        #expect(try codex(#""vscode""#, done: true, alive: false).isEmpty)
+        #expect(try codex(#""exec""#, done: false, alive: true).map(\.state) == [.working])
+        #expect(try codex(#""exec""#, done: true, alive: true).isEmpty)
+        #expect(try codex(#"{"subagent":{"x":1}}"#, done: false, alive: true).isEmpty)
     }
 }

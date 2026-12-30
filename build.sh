@@ -33,7 +33,7 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Perch sign-in</string><key>CFBundleURLSchemes</key><array><string>perch</string></array></dict></array>
-<key>NSAppleEventsUsageDescription</key><string>Perch types your replies into the terminal your agent runs in.</string>
+<key>NSAppleEventsUsageDescription</key><string>Perch types your messages into the terminal your agent runs in, and opens the right tab.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 P

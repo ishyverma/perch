@@ -28,6 +28,31 @@ if arguments.contains("--skills") {
     exit(0)
 }
 
+// Every companion and mood for the website: one row each, 18 drawings wide.
+if let flag = arguments.firstIndex(of: "--pets"), arguments.count > flag + 1 {
+    MainActor.assumeIsolated {
+        let pets = Pet.allCases.filter { $0 != .nobody }
+        let sheet = CGContext(data: nil, width: 18 * Bird.width, height: pets.count * Bird.height, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        for (row, pet) in pets.enumerated() {
+            let frames = [BirdView.Mood.working, .asleep, .panicking].flatMap { Bird.loop($0, of: pet).0 }
+            for (column, frame) in frames.enumerated() { sheet.draw(frame, in: CGRect(x: column * Bird.width, y: (pets.count - 1 - row) * Bird.height, width: Bird.width, height: Bird.height)) }
+        }
+        try? NSBitmapImageRep(cgImage: sheet.makeImage()!).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: arguments[flag + 1]))
+    }
+    exit(0)
+}
+
+if arguments.contains("--codex-limits") {
+    guard let codex = CodexLimits.find() else { print("no codex command found"); exit(1) }
+    print(codex)
+    switch CodexLimits.ask(codex) {
+    case .limits(let limits): for limit in limits { print("\(limit.name): \(RaceText.summary(RaceLane(limit)))") }
+    case let other: print(other)
+    }
+    exit(0)
+}
+
 if arguments.contains("--connect-claude") || arguments.contains("--disconnect-claude") {
     do {
         let message = try ClaudeSetup.run(connect: arguments.contains("--connect-claude"))
@@ -44,12 +69,19 @@ if let flag = arguments.firstIndex(of: "--sign-in-test"), arguments.count > flag
 }
 
 if let flag = arguments.firstIndex(of: "--answer-test"), arguments.count > flag + 2 {
-    AnswerTest.run(socket: arguments[flag + 1], answer: arguments[flag + 2] == "allow" ? .allow : .deny)
+    AnswerTest.run(socket: arguments[flag + 1], answer: arguments[flag + 2])
 }
 
 if let flag = arguments.firstIndex(of: "--reply-test"), arguments.count > flag + 2, let pid = pid_t(arguments[flag + 1]) {
     let session = Session(pid: pid, agent: .claude, sessionId: "", project: "", state: .idle, startedAt: Date()), text = arguments[flag + 2]
-    Task { print(await TerminalReply.send(text, to: session)); exit(0) }
+    Task {
+        switch text {
+        case "--escape": print(await TerminalReply.stop(session))
+        case "--focus": await TerminalReply.focus(pid)
+        default: print(await TerminalReply.send(text, to: session, fallsBack: false))
+        }
+        exit(0)
+    }
     dispatchMain()
 }
 
@@ -75,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var claudeLimits: [Limit] = []
     private var codexLimits: [Limit] = []
     private var antigravity: AntigravitySource!
+    private var codex: CodexLimits!
     private var antigravityLimits: [Limit] = []
     private var antigravityReports: [AntigravitySource.Report] = []
     private var approvals: ApprovalServer?
@@ -107,7 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if arguments.contains("--demo-still") {
             controller.followsPointer = false
             controller.update(Demo.sessions(beat: 0))
-        } else if arguments.contains("--cpu-test") || arguments.contains("--card-test") || arguments.contains("--bird-demo") {
+        } else if arguments.contains("--cpu-test") || arguments.contains("--card-test") || arguments.contains("--bird-demo") || arguments.contains("--blink-test") || arguments.contains("--type-test") {
             // Brings its own sessions, so nothing else can change the result.
         } else if arguments.contains("--demo") || arguments.contains("--demo-away") {
             controller.loadsSkills = false
@@ -123,6 +156,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if arguments.contains("--toggle-test") { ToggleTest.run(controller, to: URL(fileURLWithPath: arguments.last!)) }
         if arguments.contains("--away-test") { AwayTest.run(controller) }
         if arguments.contains("--bird-demo") { BirdDemo.run(controller) }
+        if arguments.contains("--type-test") { TypeTest.run(controller, to: arguments.last.map { URL(fileURLWithPath: $0) }) }
+        if arguments.contains("--blink-test") { BlinkTest.run(controller) }
         if arguments.contains("--card-test") { CardTest.run(controller) }
         if arguments.contains("--hover-test") { HoverTest.run(controller) }
         if arguments.contains("--tab-stress") { TabStress.run(controller) }
@@ -150,13 +185,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminals = TerminalAgentSource(onChange: { [weak self] sessions in
             MainActor.assumeIsolated { self?.terminalSessions = sessions; self?.publish() }
         }, onLimits: { [weak self] limits in
-            MainActor.assumeIsolated { self?.codexLimits = limits; self?.publishLimits() }
+            MainActor.assumeIsolated { self?.noteCodex(limits) }
         })
         controller.model.isClaudeConnected = ClaudeSetup.isConnected
         controller.onToggleClaude = { [weak self] in self?.toggleClaude() }
-        apps = AppAgentSource { [weak self] sessions in
+        apps = AppAgentSource(onLimits: { [weak self] limits in
+            MainActor.assumeIsolated { self?.noteCodex(limits) }
+        }, onChange: { [weak self] sessions in
             MainActor.assumeIsolated { self?.appSessions = sessions; self?.publish() }
+        })
+        codex = CodexLimits { [weak self] answer in
+            guard let self else { return }
+            if case .limits(let limits) = answer { noteCodex(limits) }
+            controller.model.codexAnswer = answer
         }
+        controller.onAskCodex = { [weak self] age in self?.codex.refresh(olderThan: age) }
+        codex.refresh()
         antigravity = AntigravitySource { [weak self] reports, limits in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -227,6 +271,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         controller.saveUsage()
         approvals?.stop()
+    }
+
+    /// The newest report wins, whichever way it came.
+    private func noteCodex(_ limits: [Limit]) {
+        guard let new = limits.first, new.observedAt > codexLimits.first?.observedAt ?? .distantPast else { return }
+        codexLimits = limits
+        publishLimits()
     }
 
     private func publishLimits() { controller.update(limits: claudeLimits + codexLimits + antigravityLimits) }

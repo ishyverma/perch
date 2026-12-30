@@ -46,7 +46,22 @@ final class NotchModel: ObservableObject {
     @Published var mainAgent = Agent.claude
     /// Nil without Antigravity's command.
     @Published var isAntigravityConnected: Bool?
-    @Published var showsBird = false
+    @Published var pet = Pet.nobody
+    var showsPet: Bool { pet != .nobody }
+    /// What is being written, to whom, and what came of the last one.
+    @Published var draft = ""
+    @Published var target: Target?
+    @Published var composerNote: String?
+    /// Changes to put the keyboard in the message box.
+    @Published var typing = 0
+    /// Agents in a terminal Perch can type into.
+    @Published var reachable: Set<String> = []
+    /// Messages waiting for a busy agent to be done.
+    @Published var queued: [String: [String]] = [:]
+    /// Where a new agent can be started, newest first.
+    @Published var folders: [String] = []
+    /// Why Codex's limits are missing. Nil until it has been asked.
+    @Published var codexAnswer: CodexLimits.Answer?
     /// The latest replay, and whether the open panel is showing it.
     @Published var recap: Recap?
     @Published var showsRecap = false
@@ -81,7 +96,7 @@ final class NotchModel: ObservableObject {
     /// False on displays without one, where Perch draws its own and hides it when nothing is running.
     @Published var hasNotch = true
 
-    static let canvas = CGSize(width: 520, height: 680)
+    static let canvas = CGSize(width: 520, height: 730)
     static let openWidth: CGFloat = 400
     static let rowHeight: CGFloat = 46
     static let headerHeight: CGFloat = 36
@@ -92,6 +107,7 @@ final class NotchModel: ObservableObject {
     static let laneHeight: CGFloat = 38
     static let maxLanes = 4
     static let bestHeight: CGFloat = 36
+    static let composerHeight: CGFloat = 46
     static let promptHeight: CGFloat = 34
     static let logoSize: CGFloat = 24
     static let skillFilterHeight: CGFloat = 32
@@ -132,7 +148,7 @@ final class NotchModel: ObservableObject {
     var isHidden: Bool { !hasNotch && mode == .collapsed && !showsLip && !isHinting }
     var showsLip: Bool {
         // The bird has somewhere to sleep while agents are open with nothing to do.
-        !approvals.isEmpty || sessions.contains { $0.state != .idle && $0.state != .open } || (showsBird && sessions.contains { $0.state == .idle })
+        !approvals.isEmpty || sessions.contains { $0.state != .idle && $0.state != .open } || (showsPet && sessions.contains { $0.state == .idle })
     }
     var birdMood: BirdView.Mood {
         let isLow = lanes.contains { lane in
@@ -147,18 +163,42 @@ final class NotchModel: ObservableObject {
         let logos = agents.isEmpty ? 12 : 8 + CGFloat(agents.count) * 19
         // Room for the orb is kept while it is away, so the bird stays put as agents start and stop.
         let count: CGFloat = sessions.count > 1 ? 40 : 27
-        // The drawing has three more empty columns on its right than on its left.
-        return (logos - count) / 2 + 1.5
+        return (logos - count) / 2 + pet.offset
+    }
+    /// Who the next message goes to: the one chosen, or the first that can be written to.
+    var aim: Target? {
+        switch target {
+        case .session(let id) where sessions.contains { $0.id == id }: return target
+        case .ready where !ready.isEmpty: return target
+        case .new: return target
+        default: break
+        }
+        if let first = sessions.first(where: { reachable.contains($0.id) }) { return .session(first.id) }
+        return folders.first.map { .new(mainAgent == .codex ? .codex : .claude, folder: $0) }
+    }
+    var aimed: Session? { if case .session(let id) = aim { sessions.first { $0.id == id } } else { nil } }
+    var ready: [Session] { sessions.filter { $0.state == .idle && reachable.contains($0.id) } }
+    var showsComposer: Bool { aim != nil }
+    /// The row under a point this far below the top of the panel.
+    func row(at y: CGFloat) -> Session? {
+        let index = Int(((y - notch.height - Self.headerHeight - banner) / Self.rowHeight).rounded(.down))
+        return rows.indices.contains(index) ? rows[index] : nil
     }
     private var banner: CGFloat { collision == nil ? 0 : Self.bannerHeight }
     var raceHeight: CGFloat { lanes.isEmpty ? 0 : CGFloat(lanes.count) * Self.laneHeight + 8 }
     /// Says why the main agent's limits are missing, and what to do about it.
-    enum Prompt: Equatable { case connect(Agent), waiting(Agent), needsCommand, none(Agent) }
+    enum Prompt: Equatable { case connect(Agent), waiting(Agent), needsCommand, none(Agent), asking(Agent), noLimits(Agent), failed(Agent) }
     var prompt: Prompt? {
         guard !lanes.contains(where: { $0.limit.agent == mainAgent }) else { return nil }
         switch mainAgent {
         case .claude: return isClaudeConnected.map { $0 ? .waiting(.claude) : .connect(.claude) }
-        case .codex: return .waiting(.codex)
+        case .codex:
+            switch codexAnswer {
+            case nil: return .asking(.codex)
+            case .unlimited: return .noLimits(.codex)
+            case .failed: return .failed(.codex)
+            case .limits, .absent: return .waiting(.codex)
+            }
         case .antigravity: return isAntigravityConnected.map { $0 ? .waiting(.antigravity) : .connect(.antigravity) } ?? .needsCommand
         default: return Prompt.none(mainAgent)
         }
@@ -183,7 +223,7 @@ final class NotchModel: ObservableObject {
         }
         if isOpen {
             let list = sessions.isEmpty ? Self.rowHeight : CGFloat(rows.count) * Self.rowHeight
-            return CGSize(width: Self.openWidth, height: notch.height + Self.headerHeight + banner + list + raceHeight
+            return CGSize(width: Self.openWidth, height: notch.height + Self.headerHeight + banner + list + raceHeight + (showsComposer ? Self.composerHeight : 0)
                               + (showsPrompt ? Self.promptHeight : 0) + (best == nil ? 0 : Self.bestHeight) + Self.footerHeight)
         }
         return CGSize(width: collapsedSize.width, height: collapsedSize.height + (isHinting ? 5 : 0))

@@ -44,7 +44,7 @@ enum ClaudeSetup {
         Perch will add one hook, PermissionRequest, to:
         \(files)
 
-        When Claude asks to do something, the notch shows exactly what, with Allow and Deny. Nothing is ever allowed by itself. If Perch is closed, Claude asks in the terminal as it does now.
+        When Claude asks to do something, the notch shows exactly what, with Allow and Deny. Its questions and plans can be answered there too. Nothing is ever allowed by itself. If Perch is closed, Claude asks in the terminal as it does now.
 
         Your other hooks stay as they are. A backup is saved first, and you can turn this off at any time.
         """, "Turn On")
