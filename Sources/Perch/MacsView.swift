@@ -54,7 +54,7 @@ struct MacsView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(model.isSharing ? "Waiting for the first update" : "Nothing is shared yet").font(.system(size: 13, weight: .semibold))
                     Text(model.isSharing ? "Turn on sharing on your other Macs too." : "Turn on sharing above, on each Mac you want to see here.")
-                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.72))
+                        .font(.system(size: 12)).foregroundStyle(Color.ink.opacity(0.72))
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -62,7 +62,7 @@ struct MacsView: View {
             } else {
                 ScrollView {
                     HighlightRows(count: items.count, rowHeight: Self.rowHeight, isOpen: model.isOpen && model.tab == .macs, viewport: viewport,
-                                  tint: { items.indices.contains($0) ? items[$0].session?.agent.tint ?? .white : .white }) {
+                                  tint: { items.indices.contains($0) ? items[$0].session?.agent.tint ?? Color.ink : Color.ink }) {
                         VStack(spacing: 0) { 
                             ForEach(items) { item in
                                 if item.isMine, let session = item.session {
@@ -88,7 +88,7 @@ struct MacsView: View {
     }
 
     private func row(_ item: Item, isActive: Bool) -> some View {
-        let quiet = Color.white.opacity(isActive ? 0.95 : 0.72)
+        let quiet = Color.ink.opacity(isActive ? 0.95 : 0.72)
         let isOnline = item.mac?.isOnline() ?? false
         let isPrivate = item.isMine && item.session.map { model.privateAgents.contains(Sync.privacyKey($0)) } ?? false
         return HStack(spacing: 10) {
@@ -108,11 +108,11 @@ struct MacsView: View {
                     Text(isPrivate ? "Private" : "Shared")
                     Image(systemName: isPrivate ? "eye.slash.fill" : "eye.fill").frame(width: 18)
                 }
-                .font(.system(size: 11, weight: .medium)).foregroundStyle(isPrivate ? .orange : quiet).layoutPriority(1)
+                .font(.system(size: 11, weight: .medium)).foregroundStyle(isPrivate ? Color.warn : quiet).layoutPriority(1)
             } else if let session = item.session {
                 let state = item.endedAt != nil ? "Closed" : isOnline ? label(session.state) : "Away"
                 VStack(alignment: .trailing, spacing: 1) {
-                    Text(state).foregroundStyle(state == "Needs a reply" ? .orange : state == "Ready" ? .green : .white)
+                    Text(state).foregroundStyle(state == "Needs a reply" ? Color.warn : state == "Ready" ? Color.good : Color.ink)
                     Text(session.title == nil ? session.agent.name : session.project).foregroundStyle(quiet)
                 }
                 .font(.system(size: 11)).layoutPriority(1)
@@ -138,9 +138,9 @@ struct MacsView: View {
             toggle("Share this Mac", isOn: model.isSharing, action: actions.toggleSharing)
             if model.isSharing { toggle("Task titles", isOn: model.sharesTitles, action: actions.toggleTitles) }
             Spacer()
-            if model.syncStatus == .offline { Text("Offline").font(.system(size: 11)).foregroundStyle(.orange) }
+            if model.syncStatus == .offline { Text("Offline").font(.system(size: 11)).foregroundStyle(Color.warn) }
             Button(model.team ?? "Teams", action: actions.openTeam).buttonStyle(PressStyle())
-                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Color.ink.opacity(0.85)).lineLimit(1)
         }
         .padding(.horizontal, NotchModel.margin)
         .frame(height: Self.controlsHeight - 8).padding(.bottom, 8)
@@ -149,7 +149,7 @@ struct MacsView: View {
     private func toggle(_ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 7) {
-                Capsule().fill(isOn ? Color.green : .white.opacity(0.25)).frame(width: 26, height: 16)
+                Capsule().fill(isOn ? Color.good : Color.ink.opacity(0.25)).frame(width: 26, height: 16)
                     .overlay(alignment: isOn ? .trailing : .leading) { Circle().fill(.white).padding(2) }
                 Text(title).font(.system(size: 11.5, weight: .medium))
             }
@@ -163,9 +163,9 @@ struct MacsView: View {
     private func message(_ title: String, _ detail: String, _ button: String, _ action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.system(size: 13, weight: .semibold))
-            Text(detail).font(.system(size: 12)).foregroundStyle(.white.opacity(0.72))
+            Text(detail).font(.system(size: 12)).foregroundStyle(Color.ink.opacity(0.72))
             Button(action: action) {
-                Text(button).font(.system(size: 12, weight: .semibold)).foregroundStyle(.black).padding(.horizontal, 14).frame(height: 26).background(.white, in: Capsule())
+                Text(button).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.paper).padding(.horizontal, 14).frame(height: 26).background(Color.ink, in: Capsule())
             }
             .buttonStyle(PressStyle()).padding(.top, 8)
         }

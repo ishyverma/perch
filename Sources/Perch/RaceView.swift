@@ -25,11 +25,11 @@ private struct LaneView: View {
             HStack(spacing: 6) {
                 Text(lane.limit.name).fontWeight(.semibold)
                 if lane.isStale, lane.outcome != .wasReset {
-                    Text("as of \(RaceText.age(of: lane.limit.observedAt))").foregroundStyle(.white.opacity(0.72))
+                    Text("as of \(RaceText.age(of: lane.limit.observedAt))").foregroundStyle(Color.ink.opacity(0.72))
                 }
                 Spacer(minLength: 8)
                 Text(RaceText.summary(lane)).monospacedDigit()
-                    .foregroundStyle(isTrouble ? color : .white.opacity(0.85))
+                    .foregroundStyle(isTrouble ? color : Color.ink.opacity(0.85))
                     .contentTransition(.numericText())
             }
             .font(.system(size: 11)).lineLimit(1)
@@ -51,16 +51,16 @@ private struct LaneView: View {
             let reach = max(x, car / 2 + (end - car / 2) * lane.reach * progress)
             let middle = proxy.size.height / 2
             ZStack(alignment: .topLeading) {
-                Capsule().fill(.white.opacity(0.2)).frame(width: end, height: 4).offset(y: middle - 2)
+                Capsule().fill(Color.ink.opacity(0.2)).frame(width: end, height: 4).offset(y: middle - 2)
                 Capsule().fill(color).frame(width: max(0, reach - x), height: 4).offset(x: x, y: middle - 2)
                 if case .runsDry = lane.outcome {
                     Capsule().fill(color).frame(width: 2, height: 12).offset(x: reach - 1, y: middle - 6)
                 }
                 Image(systemName: "flag.checkered").font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(isTrouble ? 0.4 : 0.9))
+                    .foregroundStyle(Color.ink.opacity(isTrouble ? 0.4 : 0.9))
                     .frame(width: 16, height: 16).offset(x: end + 4, y: middle - 8)
                 Logo(agent: lane.limit.agent, size: car)
-                    .background(Circle().fill(.black).padding(-2))
+                    .background(Circle().fill(Color.paper).padding(-2))
                     .offset(x: x - car / 2, y: middle - car / 2)
             }
         }
@@ -77,10 +77,10 @@ private struct LaneView: View {
 
     private var color: Color {
         switch lane.outcome {
-        case .empty: .red
-        case .runsDry: .orange
+        case .empty: Color.bad
+        case .runsDry: Color.warn
         case .makesIt: lane.limit.agent.tint
-        case .tooEarly: .white.opacity(0.45)
+        case .tooEarly: Color.ink.opacity(0.45)
         case .wasReset: lane.limit.agent.tint
         }
     }

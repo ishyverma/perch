@@ -26,7 +26,7 @@ enum Agent: String, CaseIterable {
         case .codex: Color(red: 0.48, green: 0.55, blue: 1)
         case .gemini, .antigravity: Color(red: 0.3, green: 0.55, blue: 1)
         case .amp: Color(red: 0.95, green: 0.3, blue: 0.2)
-        case .cursor, .grok, .hermes, .opencode, .copilot: .white
+        case .cursor, .grok, .hermes, .opencode, .copilot: Color.ink
         }
     }
 
@@ -50,6 +50,9 @@ enum Agent: String, CaseIterable {
         guard let match = Agent.allCases.first(where: { $0.commands.contains(command) }) else { return nil }
         self = match
     }
+
+    /// Drawn in plain white, so it has to turn black on a light panel.
+    var hasWhiteLogo: Bool { [.cursor, .grok, .hermes, .opencode, .copilot].contains(self) }
 
     @MainActor private static var images: [Agent: NSImage] = [:]
 

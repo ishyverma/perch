@@ -24,8 +24,7 @@ struct Strip: NSViewRepresentable {
             let host = ClickHostingView(rootView: page
                 .frame(width: size.width, height: size.height, alignment: .top)
                 .coordinateSpace(name: "page")
-                .foregroundStyle(.white)
-                .environment(\.colorScheme, .dark)
+                .foregroundStyle(Color.ink)
                 .environment(\.pageOrigin, origin))
             host.sizingOptions = []
             host.hearsPointer = isOpen

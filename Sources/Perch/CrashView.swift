@@ -61,17 +61,17 @@ struct CrashBanner: View {
         HStack(spacing: 10) {
             BumpingLogos(collision: collision, size: 20, plays: plays)
             VStack(alignment: .leading, spacing: 1) {
-                Text("\(collision.who) are both editing").foregroundStyle(.white.opacity(0.85)).font(.system(size: 11))
+                Text("\(collision.who) are both editing").foregroundStyle(Color.ink.opacity(0.85)).font(.system(size: 11))
                 Text(collision.file).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
             }
             .lineLimit(1)
             Spacer(minLength: 4)
             Button("Dismiss", action: onDismiss).buttonStyle(PressStyle())
-                .font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.75))
+                .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.ink.opacity(0.75))
         }
         .padding(.horizontal, 10)
         .frame(height: NotchModel.bannerHeight - 6)
-        .background(.red.opacity(0.26), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color.bad.opacity(0.26), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.horizontal, 8)
         .frame(height: NotchModel.bannerHeight, alignment: .top)
         .help(collision.path)

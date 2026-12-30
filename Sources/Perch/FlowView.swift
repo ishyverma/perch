@@ -19,7 +19,7 @@ struct FlowView: View {
             icon.font(.system(size: 24, weight: .medium)).frame(width: 30, height: 30)
             VStack(alignment: .leading, spacing: 5) {
                 Text(title).font(.system(size: 14, weight: .semibold))
-                Text(detail).font(.system(size: 12)).foregroundStyle(.white.opacity(0.78)).fixedSize(horizontal: false, vertical: true)
+                Text(detail).font(.system(size: 12)).foregroundStyle(Color.ink.opacity(0.78)).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     switch flow {
                     case .browser:
@@ -45,8 +45,8 @@ struct FlowView: View {
     @ViewBuilder private var icon: some View {
         switch flow {
         case .browser: Image(systemName: "safari").symbolEffect(.pulse)
-        case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-        case .welcome: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warn)
+        case .welcome: Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.good)
         }
     }
 
@@ -73,8 +73,8 @@ struct FlowView: View {
 
     private func button(_ title: String, isMain: Bool = true, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(isMain ? .black : .white)
-                .padding(.horizontal, 14).frame(height: 28).background(.white.opacity(isMain ? 1 : 0.16), in: Capsule())
+            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(isMain ? Color.paper : Color.ink)
+                .padding(.horizontal, 14).frame(height: 28).background(Color.ink.opacity(isMain ? 1 : 0.16), in: Capsule())
         }
         .buttonStyle(PressStyle())
     }

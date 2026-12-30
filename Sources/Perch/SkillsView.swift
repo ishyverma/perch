@@ -16,7 +16,7 @@ struct SlidingPicker<Value: Hashable, Label: View>: View {
             ForEach(values, id: \.self) { value in
                 Button { selection = value } label: {
                     label(value).padding(.horizontal, 10).frame(height: height).contentShape(Capsule())
-                        .foregroundStyle(.white.opacity(value == selection ? 1 : 0.62))
+                        .foregroundStyle(Color.ink.opacity(value == selection ? 1 : 0.62))
                 }
                 .buttonStyle(PressStyle())
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("picker")) } action: { places[value] = $0 }
@@ -25,7 +25,7 @@ struct SlidingPicker<Value: Hashable, Label: View>: View {
         }
         .background(alignment: .leading) {
             if let place = places[selection] {
-                Capsule().fill(.white.opacity(0.17)).frame(width: place.width, height: height).offset(x: place.minX)
+                Capsule().fill(Color.ink.opacity(0.17)).frame(width: place.width, height: height).offset(x: place.minX)
             }
         }
         .coordinateSpace(name: "picker")
@@ -66,7 +66,7 @@ struct SkillsView: View {
                 ScrollView {
                     let shown = shown
                     HighlightRows(count: shown.count, rowHeight: Self.rowHeight, isOpen: isOpen, viewport: viewport,
-                                  tint: { shown.indices.contains($0) ? shown[$0].agent.tint : .white }) {
+                                  tint: { shown.indices.contains($0) ? shown[$0].agent.tint : Color.ink }) {
                         LazyVStack(spacing: 0) {
                             ForEach(shown) { skill in
                                 Button { onSelect(skill) } label: { row(skill, isActive: false).contentShape(Rectangle()) }
@@ -88,7 +88,7 @@ struct SkillsView: View {
                 .transition(.opacity)
             } else {
                 Text(skills == nil ? "Looking for skills" : "No skills installed for Claude Code or Codex")
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.7))
+                    .font(.system(size: 12)).foregroundStyle(Color.ink.opacity(0.7))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, NotchModel.margin).padding(.top, 6).padding(.bottom, 18)
             }
@@ -101,10 +101,10 @@ struct SkillsView: View {
             Logo(agent: skill.agent, size: 20)
             VStack(alignment: .leading, spacing: 1) {
                 Text(skill.name).font(.system(size: 13, weight: .semibold))
-                Text(skill.detail).font(.system(size: 11.5)).foregroundStyle(.white.opacity(isActive ? 0.95 : 0.7))
+                Text(skill.detail).font(.system(size: 11.5)).foregroundStyle(Color.ink.opacity(isActive ? 0.95 : 0.7))
             }
             Spacer(minLength: 8)
-            Text(skill.source).font(.system(size: 11)).foregroundStyle(.white.opacity(isActive ? 0.95 : 0.7)).layoutPriority(1)
+            Text(skill.source).font(.system(size: 11)).foregroundStyle(Color.ink.opacity(isActive ? 0.95 : 0.7)).layoutPriority(1)
         }
         .lineLimit(1)
         .padding(.horizontal, NotchModel.margin)
