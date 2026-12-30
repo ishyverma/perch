@@ -29,10 +29,41 @@ enum Prefs {
         get { Set((store.stringArray(forKey: "mutedAgents") ?? []).compactMap(Agent.init(rawValue:))) }
         set { store.set(newValue.map(\.rawValue).sorted(), forKey: "mutedAgents") }
     }
-    static var showsBird: Bool {
-        get { !store.bool(forKey: "birdOff") }
-        set { store.set(!newValue, forKey: "birdOff") }
+    /// Turning the bird off in an older Perch still counts.
+    static var pet: Pet {
+        get { store.string(forKey: "pet").flatMap(Pet.init(rawValue:)) ?? (store.bool(forKey: "birdOff") ? .nobody : .bird) }
+        set { store.set(newValue.rawValue, forKey: "pet") }
     }
+    static var look: Look {
+        get { store.string(forKey: "look").flatMap(Look.init(rawValue:)) ?? .dark }
+        set { store.set(newValue.rawValue, forKey: "look") }
+    }
+    static var keepsAwake: Bool {
+        get { store.bool(forKey: "keepsAwake") }
+        set { store.set(newValue, forKey: "keepsAwake") }
+    }
+    /// Says "continue" by itself to agents a limit stopped, once it is back.
+    static var continuesAlone: Bool {
+        get { store.bool(forKey: "continuesAlone") }
+        set { store.set(newValue, forKey: "continuesAlone") }
+    }
+    /// The hours without alerts, such as 22 to 8. Nil when there are none.
+    static var quietHours: (from: Int, to: Int)? {
+        get { (store.array(forKey: "quietHours") as? [Int]).flatMap { $0.count == 2 ? ($0[0], $0[1]) : nil } }
+        set { store.set(newValue.map { [$0.from, $0.to] }, forKey: "quietHours") }
+    }
+    static var quietUntil: Date? {
+        get { store.object(forKey: "quietUntil") as? Date }
+        set { store.set(newValue, forKey: "quietUntil") }
+    }
+    static func isQuiet(at now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        if let quietUntil, quietUntil > now { return true }
+        guard let (from, to) = quietHours, from != to else { return false }
+        let hour = calendar.component(.hour, from: now)
+        return from < to ? (from..<to).contains(hour) : hour >= from || hour < to
+    }
+    /// What may interrupt right now.
+    static var alertsNow: Alerts { isQuiet() ? .off : alerts }
     static var usesShortcut: Bool {
         get { !store.bool(forKey: "shortcutOff") }
         set { store.set(!newValue, forKey: "shortcutOff") }
