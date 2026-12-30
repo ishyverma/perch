@@ -16,6 +16,15 @@ struct Approval: Identifiable, Equatable {
     let detail: String
     /// What the agent says it is for. Its own words, so never shown in place of `detail`.
     let reason: String?
+    /// Asked by Claude, when this is a question and not a permission.
+    let questions: [Question]
+    /// The request as it came.
+    let input: Data
+
+    /// What Claude wants to do, when it has planned something.
+    var plan: String? { tool == "ExitPlanMode" ? detail : nil }
+    /// A few words for the drop.
+    var summary: String { !questions.isEmpty ? "Has a question" : plan != nil ? "Plan is ready" : "Allow or deny" }
 
     var title: String {
         switch tool {
@@ -31,13 +40,15 @@ struct Approval: Identifiable, Equatable {
     init?(_ request: Data, id: UUID = UUID()) {
         guard let json = try? JSONSerialization.jsonObject(with: request) as? [String: Any],
               let tool = json["tool_name"] as? String, let input = json["tool_input"] as? [String: Any],
-              let session = json["session_id"] as? String,
-              // These want an answer or a decision, not permission.
-              !["AskUserQuestion", "ExitPlanMode"].contains(tool) else { return nil }
+              let session = json["session_id"] as? String else { return nil }
+        let questions = tool == "AskUserQuestion" ? Question.read(input) : []
+        guard let questions else { return nil }
         let detail = Self.visible(Self.describe(tool, input))
         guard !detail.isEmpty, detail.count <= Self.longest else { return nil }
         self.id = id
         self.tool = tool
+        self.questions = questions
+        self.input = (try? JSONSerialization.data(withJSONObject: input)) ?? Data()
         sessionId = session
         project = ((json["cwd"] as? String ?? "Claude") as NSString).lastPathComponent
         reason = (input["description"] as? String).map(Self.visible)
@@ -62,6 +73,7 @@ struct Approval: Identifiable, Equatable {
         case "Write":
             guard let path = text("file_path"), let content = text("content") else { break }
             return path + "\n" + marked("+", content)
+        case "ExitPlanMode": return text("plan") ?? ""
         default: break
         }
         return pretty(input)
@@ -85,8 +97,10 @@ struct Approval: Identifiable, Equatable {
         return shown
     }
 
-    enum Answer {
+    enum Answer: Equatable {
         case allow, deny
+        /// An answer to a question, or a wish, ready to hand over.
+        case decision(String)
         /// No decision: Claude asks in the terminal.
         case terminal
 
@@ -94,6 +108,7 @@ struct Approval: Identifiable, Equatable {
             switch self {
             case .allow: #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#
             case .deny: #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied by the user, from Perch."}}}"#
+            case .decision(let reply): reply
             case .terminal: ""
             }
         }
@@ -145,10 +160,18 @@ final class ApprovalServer: @unchecked Sendable {
         queue.async { [self] in
             guard let caller = callers.values.first(where: { $0.id == id }) else { return }
             let reply = Array(answer.reply.utf8)
-            // Small enough to always fit in the socket's buffer.
-            if !reply.isEmpty { _ = reply.withUnsafeBytes { write(caller.socket, $0.baseAddress, $0.count) } }
+            Self.write(reply, to: caller.socket)
             callers[caller.socket]?.id = nil
             drop(caller.socket)
+        }
+    }
+
+    /// An answer repeats the question, so it can be larger than the socket takes at once.
+    private static func write(_ bytes: [UInt8], to socket: Int32) {
+        var rest = bytes[...], tries = 0
+        while !rest.isEmpty, tries < 200 {
+            let count = rest.withUnsafeBytes { Darwin.write(socket, $0.baseAddress, $0.count) }
+            if count > 0 { rest = rest.dropFirst(count) } else if count < 0, errno == EAGAIN || errno == EINTR { tries += 1; usleep(5_000) } else { return }
         }
     }
 

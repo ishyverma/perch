@@ -33,7 +33,16 @@ struct CardView: View {
         Group {
             switch card {
             case .approval(let approval):
-                ApprovalCard(approval: approval, waiting: waiting, answer: actions.answer).id(approval.id)
+                Group {
+                    if !approval.questions.isEmpty {
+                        QuestionCard(approval: approval, answer: actions.answer)
+                    } else if let plan = approval.plan {
+                        PlanCard(approval: approval, plan: plan, answer: actions.answer)
+                    } else {
+                        ApprovalCard(approval: approval, waiting: waiting, answer: actions.answer)
+                    }
+                }
+                .id(approval.id)
             case .finished(let session):
                 FinishedCard(session: session, note: note, actions: actions, select: select).id(session.id)
             case .resume(let session): resume(session)
@@ -48,7 +57,7 @@ struct CardView: View {
     private func resume(_ session: Session) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             CardTitle(agent: session.agent, title: "\(session.agent.name) is back", detail: session.project)
-            Text("Its limit stopped \(session.project) before it was done.").font(.system(size: 12)).foregroundStyle(.white.opacity(0.78))
+            Text("Its limit stopped \(session.project) before it was done.").font(.system(size: 12)).foregroundStyle(Color.ink.opacity(0.78))
             HStack(spacing: 8) {
                 CardButton("Continue") { actions.resume(session) }
                 CardButton("Not now", isMain: false, action: actions.close)
@@ -60,7 +69,7 @@ struct CardView: View {
 
 // MARK: - Pieces
 
-private struct CardTitle: View {
+struct CardTitle: View {
     let agent: Agent
     let title: String
     let detail: String
@@ -70,7 +79,7 @@ private struct CardTitle: View {
             Logo(agent: agent, size: 24)
             Text(title).font(.system(size: 14, weight: .semibold))
             Spacer(minLength: 8)
-            Text(detail).font(.system(size: 12)).foregroundStyle(.white.opacity(0.72)).truncationMode(.middle)
+            Text(detail).font(.system(size: 12)).foregroundStyle(Color.ink.opacity(0.72)).truncationMode(.middle)
         }
         .lineLimit(1)
     }
@@ -84,8 +93,8 @@ struct CardButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(isMain ? .black : .white)
-                .padding(.horizontal, 14).frame(height: 28).background(.white.opacity(isMain ? 1 : 0.16), in: Capsule())
+            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(isMain ? Color.paper : Color.ink)
+                .padding(.horizontal, 14).frame(height: 28).background(Color.ink.opacity(isMain ? 1 : 0.16), in: Capsule())
                 .contentShape(Capsule())
         }
         .buttonStyle(PressStyle())
@@ -93,7 +102,7 @@ struct CardButton: View {
 }
 
 /// As tall as its text, up to a limit, and scrolls past that.
-private struct Scroll<Content: View>: View {
+struct Scroll<Content: View>: View {
     let limit: CGFloat
     @ViewBuilder let content: Content
     @State private var height: CGFloat = 20
@@ -121,19 +130,19 @@ private struct ApprovalCard: View {
         VStack(alignment: .leading, spacing: 10) {
             CardTitle(agent: .claude, title: approval.title, detail: approval.project)
             if let reason = approval.reason {
-                Text("Claude says: \(reason)").font(.system(size: 12)).foregroundStyle(.white.opacity(0.78)).lineLimit(2)
+                Text("Claude says: \(reason)").font(.system(size: 12)).foregroundStyle(Color.ink.opacity(0.78)).lineLimit(2)
             }
             Scroll(limit: 190) {
                 Text(approval.detail).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled).padding(10)
             }
-            .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+            .background(Color.ink.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
             HStack(spacing: 8) {
                 CardButton("Allow") { if isReady { answer(approval, .allow) } }
                 CardButton("Deny", isMain: false) { if isReady { answer(approval, .deny) } }
                 Spacer()
-                if waiting > 0 { Text("\(waiting) more").font(.system(size: 11)).foregroundStyle(.white.opacity(0.72)) }
+                if waiting > 0 { Text("\(waiting) more").font(.system(size: 11)).foregroundStyle(Color.ink.opacity(0.72)) }
                 Button("Go to terminal") { answer(approval, .terminal) }.buttonStyle(PressStyle())
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.78))
+                    .font(.system(size: 12)).foregroundStyle(Color.ink.opacity(0.78))
             }
             .opacity(isReady ? 1 : 0.5)
         }
@@ -146,7 +155,7 @@ private struct ApprovalCard: View {
 
 // MARK: - Finished
 
-private struct FinishedCard: View {
+struct FinishedCard: View {
     let session: Session
     let note: String?
     let actions: CardActions
@@ -159,23 +168,17 @@ private struct FinishedCard: View {
             if session.turn.files.count > 0 || session.turn.tests != nil { facts }
             if let message = session.turn.message {
                 Scroll(limit: 170) {
-                    Text(Self.plain(message)).font(.system(size: 12)).foregroundStyle(.white.opacity(0.9)).textSelection(.enabled)
+                    Text(Self.plain(message)).font(.system(size: 12)).foregroundStyle(Color.ink.opacity(0.9)).textSelection(.enabled)
                 }
             }
-            if session.mac == nil, session.agent == .claude || session.agent == .codex {
-                TextField("", text: $reply)
-                    .textFieldStyle(.plain).accessibilityLabel("Reply to \(session.agent.name)")
-                    .background(alignment: .leading) {
-                        if reply.isEmpty { Text("Reply to \(session.agent.name)").foregroundStyle(.white.opacity(0.65)).allowsHitTesting(false) }
-                    }
-                    .font(.system(size: 12.5))
-                    .padding(.horizontal, 12).frame(height: 30).background(.white.opacity(0.12), in: Capsule())
-                    .onSubmit(send)
+            if session.mac == nil {
+                LineField(text: $reply, hint: "Reply to \(session.agent.name)", onSubmit: send)
+                    .padding(.horizontal, 12).frame(height: 32).background(Color.ink.opacity(0.12), in: Capsule())
             }
             HStack(spacing: 8) {
                 if reply.isEmpty { CardButton("Open it") { select(session) } } else { CardButton("Send", action: send) }
                 CardButton("Close", isMain: false, action: actions.close)
-                if let note { Text(note).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.78)).lineLimit(2) }
+                if let note { Text(note).font(.system(size: 11.5)).foregroundStyle(Color.ink.opacity(0.78)).lineLimit(2) }
             }
         }
     }
@@ -192,12 +195,12 @@ private struct FinishedCard: View {
             let turn = session.turn
             if turn.files.count > 0 {
                 Text(turn.files.count == 1 ? "1 file" : "\(turn.files.count) files")
-                Text("+\(turn.added)").foregroundStyle(.green)
-                Text("−\(turn.removed)").foregroundStyle(.red)
+                Text("+\(turn.added)").foregroundStyle(Color.good)
+                Text("−\(turn.removed)").foregroundStyle(Color.bad)
             }
             switch turn.tests {
-            case .passed: Label("Tests passed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-            case .failed: Label("Tests failed", systemImage: "xmark.circle.fill").foregroundStyle(.orange)
+            case .passed: Label("Tests passed", systemImage: "checkmark.circle.fill").foregroundStyle(Color.good)
+            case .failed: Label("Tests failed", systemImage: "xmark.circle.fill").foregroundStyle(Color.warn)
             case nil: EmptyView()
             }
         }
@@ -230,13 +233,13 @@ private struct WrapCard: View {
             }
             if wrap.isEmpty {
                 Text("Nothing to show yet. Perch starts counting when an agent works.").font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.78)).frame(maxWidth: .infinity, minHeight: 60)
+                    .foregroundStyle(Color.ink.opacity(0.78)).frame(maxWidth: .infinity, minHeight: 60)
             } else {
                 let scale = Self.width / WrapPicture.size.width
                 WrapPicture(wrap: wrap).scaleEffect(scale, anchor: .topLeading)
                     .frame(width: Self.width, height: WrapPicture.size.height * scale, alignment: .topLeading)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.14)) }
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.ink.opacity(0.14)) }
             }
             HStack(spacing: 8) {
                 if !wrap.isEmpty {
@@ -244,7 +247,7 @@ private struct WrapCard: View {
                     CardButton("Save", isMain: false) { actions.saveWrap(wrap) }
                 }
                 CardButton("Close", isMain: false, action: actions.close)
-                if let note { Text(note).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.78)) }
+                if let note { Text(note).font(.system(size: 11.5)).foregroundStyle(Color.ink.opacity(0.78)) }
             }
         }
     }
