@@ -1,7 +1,7 @@
 import Foundation
 
 /// One usage window on one plan, as the provider last reported it.
-struct Limit: Identifiable, Equatable {
+struct Limit: Identifiable, Equatable, Codable {
     let agent: Agent
     let account: String?
     /// Length of the window. Names come from this, because providers reorder their windows.
@@ -118,9 +118,14 @@ struct RaceLane: Identifiable, Equatable {
             .sorted { ($0.urgency, $0.id) < ($1.urgency, $1.id) }
     }
 
-    /// The main agent's lanes first, then the rest by how soon they run out.
+    /// The main agent's lanes first, then the rest by how soon they run out. When there is not
+    /// room for all of them, every agent keeps its most urgent one.
     static func race(_ limits: [Limit], first main: Agent, count: Int, now: Date = Date()) -> [RaceLane] {
-        let all = race(limits, now: now)
-        return Array((all.filter { $0.limit.agent == main } + all.filter { $0.limit.agent != main }).prefix(count))
+        let all = race(limits, now: now), mine = all.filter { $0.limit.agent == main }, others = all.filter { $0.limit.agent != main }
+        guard mine.count + others.count > count else { return mine + others }
+        var seen: Set<Agent> = []
+        let first = others.filter { seen.insert($0.limit.agent).inserted }, rest = others.filter { !first.contains($0) }
+        let kept = Set((mine.prefix(max(1, count - first.count)) + first + rest).prefix(count).map(\.id))
+        return (mine + others).filter { kept.contains($0.id) }
     }
 }

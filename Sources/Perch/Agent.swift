@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-enum Agent: String, CaseIterable {
+enum Agent: String, CaseIterable, Codable {
     case claude, codex, gemini, antigravity, cursor, grok, hermes, opencode, amp, copilot
 
     var name: String {
