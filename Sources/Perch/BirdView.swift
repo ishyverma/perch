@@ -1,24 +1,26 @@
 import AppKit
 import SwiftUI
 
-/// The bird that sits under the notch. It pecks away while agents work, sleeps when they
-/// are done, and panics when a limit is nearly gone.
+/// The companion that sits under the notch: a bird, unless another is chosen. It is busy
+/// while agents work, sleeps when they are done, and panics when a limit is nearly gone.
 ///
 /// Like the orb, it is a drawn loop that Core Animation plays, so it costs this app nothing.
 struct BirdView: NSViewRepresentable {
     enum Mood: Equatable { case working, asleep, panicking }
 
+    var pet = Pet.bird
     let mood: Mood
     let isMoving: Bool
     static let size = CGSize(width: CGFloat(Bird.width), height: CGFloat(Bird.height))
 
     func makeNSView(context: Context) -> BirdLayerView { BirdLayerView() }
-    func updateNSView(_ view: BirdLayerView, context: Context) { view.configure(mood, isMoving: isMoving) }
+    func updateNSView(_ view: BirdLayerView, context: Context) { view.configure(pet, mood, isMoving: isMoving) }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: BirdLayerView, context: Context) -> CGSize? { Self.size }
 }
 
 final class BirdLayerView: NSView {
     private var mood: BirdView.Mood?
+    private var pet = Pet.bird
     private var isMoving = false
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -33,9 +35,9 @@ final class BirdLayerView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func configure(_ mood: BirdView.Mood, isMoving: Bool) {
-        guard mood != self.mood || isMoving != self.isMoving else { return }
-        (self.mood, self.isMoving) = (mood, isMoving)
+    func configure(_ pet: Pet, _ mood: BirdView.Mood, isMoving: Bool) {
+        guard pet != self.pet || mood != self.mood || isMoving != self.isMoving else { return }
+        (self.pet, self.mood, self.isMoving) = (pet, mood, isMoving)
         play()
     }
     /// Layers drop their animations when they leave a window.
@@ -44,7 +46,7 @@ final class BirdLayerView: NSView {
     private func play() {
         guard let mood, let layer else { return }
         layer.removeAnimation(forKey: "live")
-        let (frames, duration) = Bird.loop(mood)
+        let (frames, duration) = Bird.loop(mood, of: pet)
         layer.contents = frames.first
         guard isMoving, window != nil else { return }
         let live = CAKeyframeAnimation(keyPath: "contents")
@@ -150,25 +152,27 @@ enum Bird {
     .....oo.oo........
     """
 
-    private static var cache: [BirdView.Mood: [CGImage]] = [:]
+    private static var cache: [String: [CGImage]] = [:]
 
-    static func loop(_ mood: BirdView.Mood) -> ([CGImage], Double) {
+    static func loop(_ mood: BirdView.Mood, of pet: Pet = .bird) -> ([CGImage], Double) {
+        guard pet != .nobody else { return ([], 1) }
         let pictures: [String], duration: Double
-        switch mood {
+        if pet != .bird { (pictures, duration) = PetArt.loop(pet, mood) } else { switch mood {
         case .working: (pictures, duration) = ([stand, stand, blink, stand, peck, stand, peck, stand, peck, stand, stand, stand], 3)
         case .asleep: (pictures, duration) = ([sleep(0), sleep(1), sleep(2), sleep(2)], 4)
         case .panicking: (pictures, duration) = ([flapUp, flapDown], 0.36)
-        }
-        let frames = cache[mood] ?? pictures.compactMap(draw)
-        cache[mood] = frames
+        } }
+        let key = "\(pet) \(mood)", frames = cache[key] ?? pictures.compactMap { draw($0, with: pet == .bird ? colors : PetArt.palette(pet)) }
+        cache[key] = frames
         return (frames, duration)
     }
 
-    static func draw(_ picture: String) -> CGImage? {
-        let colors: [Character: (UInt8, UInt8, UInt8)] = [
-            "b": (255, 200, 61), "w": (255, 238, 188), "d": (232, 150, 32), "k": (30, 24, 20), "o": (255, 112, 67),
-            "z": (150, 170, 255), "s": (120, 205, 255),
-        ]
+    nonisolated static let colors: PetArt.Palette = [
+        "b": (255, 200, 61), "w": (255, 238, 188), "d": (232, 150, 32), "k": (30, 24, 20), "o": (255, 112, 67),
+        "z": (150, 170, 255), "s": (120, 205, 255),
+    ]
+
+    static func draw(_ picture: String, with colors: PetArt.Palette = colors) -> CGImage? {
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         for (y, row) in picture.split(separator: "\n").enumerated() where y < height {
             for (x, mark) in row.enumerated() where x < width {
