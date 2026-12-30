@@ -12,12 +12,15 @@ Perch is a native macOS app that hangs a small strip under the notch while agent
 - **Alerts.** A drop falls out of the notch when an agent finishes or needs a reply, with a sound of its own.
 - **Allow or deny.** When Claude Code asks permission, the notch shows the exact command or edit. Answer there or in the terminal, whichever you reach first. Off until you turn it on.
 - **What it did.** A finished agent shows its last message, the lines it changed and whether its tests passed. Reply from the same place.
-- **Limits.** Every account, when it resets, and when it will run dry at the current pace. The agent you use most comes first, or the one you choose.
+- **Write to any agent.** One line in the notch reaches the agent you choose, everyone who is ready, or a new session. A busy agent gets your message when it is done.
+- **Questions and plans.** Answer what Claude Code asks, and approve its plans or say what to change.
+- **Limits.** Every account, when it resets, and when it will run dry at the current pace. They are there when Perch opens, with no message needed. The agent you use most comes first, or the one you choose.
 - **Start here.** Opens a terminal on the Claude or Codex account with the most room left.
 - **Going nowhere.** Says so when an agent's command keeps failing, or it has been quiet for 10 minutes.
-- **Back from a limit.** When a limit that stopped an agent resets, one click carries on.
+- **Back from a limit.** When a limit that stopped an agent resets, one click carries on, or Perch does it for you.
 - **Your day as a picture.** How long your agents worked, to copy or save. Also by the week.
-- **A bird.** It pecks while agents work, sleeps when they are done, and panics when a limit is nearly gone.
+- **A companion.** A bird, cat, frog, ghost or robot. It is busy while agents work, sleeps when they are done, and panics when a limit is nearly gone.
+- **Your way.** Dark or light, four sets of sounds, quiet hours, and keeping the Mac awake while agents work.
 - **Keyboard.** Control-Option-P opens the notch. Arrows choose an agent, Return goes to it, and Command-Return or Command-Delete answers a request.
 - **Same-file warning.** Says so when two working agents edit the same file.
 - **Replay.** Plays back what every agent did while you were away, or today.
@@ -46,7 +49,9 @@ Signing in goes through [perchnotch.vercel.app](https://perchnotch.vercel.app). 
 
 ## Privacy
 
-Perch reads files that agents already keep on your Mac. It makes no network requests until you sign in, which is needed only for other Macs and teams, and it has no analytics.
+Perch reads files that agents already keep on your Mac. It makes no network requests of its own until you sign in, which is needed only for other Macs and teams, and it has no analytics.
+
+For your limits, it asks the `codex` command and, once you connect them, `claude` and `agy`. Each answers with its own sign-in, which Perch never sees, and asking uses nothing up. The last answers are kept in `~/Library/Application Support/Perch/limits.json`.
 
 If you sign in, it checks in about once a day. If you also turn on sharing, it sends which agents run, their model, the project folder's name, their state and times, and how many files and tokens they used. Task titles are sent only if you turn them on too. Prompts, replies, code and file names are never sent.
 
@@ -56,13 +61,13 @@ Allow or Deny from the Notch adds one `PermissionRequest` hook to the same Claud
 
 How long each agent worked, with project names, is kept for 30 days in `~/Library/Application Support/Perch/usage.json`. It stays on your Mac.
 
-Replies are typed for you in tmux, Terminal and iTerm. macOS asks for your permission the first time for the last two. In other terminals, the reply is copied for you to paste.
+Replies are typed for you in tmux, Terminal, iTerm, Ghostty and cmux. macOS asks for your permission the first time, except in tmux. In other terminals, the reply is copied for you to paste.
 
 ## Good to know
 
-- Claude's session files are not documented by Anthropic, so an update to Claude Code can break what Perch shows.
+- Claude's session files, and the way Perch asks it for limits, are not documented by Anthropic, so an update to Claude Code can break what Perch shows.
 - On a display without a notch, Perch draws its own and hides it when nothing is running.
-- `dist/Perch.app/Contents/MacOS/Perch --dump` prints every session Perch can see, and `--version` prints which version it is.
+- `dist/Perch.app/Contents/MacOS/Perch --dump` prints every session Perch can see, `--limits` what each agent says is left, and `--version` prints which version it is.
 
 ## Credits
 
