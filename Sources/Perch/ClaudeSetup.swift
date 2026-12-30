@@ -12,6 +12,9 @@ enum ClaudeSetup {
         return all.isEmpty ? nil : all.allSatisfy(\.isConnected)
     }
 
+    /// The accounts whose limits the person asked to see.
+    static var connectedFolders: [URL] { connections.filter(\.isConnected).map(\.configDir) }
+
     private static var helper: URL {
         let folder = Bundle.main.executableURL!.deletingLastPathComponent()
         let named = folder.appendingPathComponent("perch-status")
@@ -23,7 +26,7 @@ enum ClaudeSetup {
         for connection in connections {
             if connect { try connection.connect(helperSource: helper) } else if connection.isConnected { try connection.disconnect() }
         }
-        return connect ? "Connected. Claude's limits appear after its next reply." : "Disconnected. Your status line is back as it was."
+        return connect ? "Connected. Claude's limits appear in a few seconds." : "Disconnected. Your status line is back as it was."
     }
 
     /// Nil when Claude Code is not installed.
@@ -73,7 +76,7 @@ enum ClaudeSetup {
 
         Your status line keeps working. A backup is saved first, and you can disconnect at any time.
 
-        Perch does not use your Google login. Limits update while the agy command is in use.
+        Perch also asks the agy command for your limits, which uses nothing up. It answers with its own sign-in, which Perch never sees.
         """, "Connect")
     }
 
@@ -97,7 +100,7 @@ enum ClaudeSetup {
 
             Your own status line keeps running and looks the same. A backup is saved first, and you can disconnect at any time.
 
-            Perch does not use your Claude login.
+            Perch also asks Claude Code for your limits, which uses nothing up. It answers with its own sign-in, which Perch never sees.
             """
         } else {
             alert.messageText = "Disconnect Claude limits?"

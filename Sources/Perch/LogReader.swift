@@ -67,4 +67,12 @@ struct Edits: Equatable {
 enum LogTime {
     private static let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     static func parse(_ value: Any?) -> Date? { (value as? String).flatMap { try? style.parse($0) } }
+    /// With or without parts of a second, and any time zone.
+    static func moment(_ value: Any?) -> Date? {
+        guard let text = value as? String else { return nil }
+        let format = ISO8601DateFormatter()
+        if let date = format.date(from: text) { return date }
+        format.formatOptions.insert(.withFractionalSeconds)
+        return format.date(from: text)
+    }
 }
